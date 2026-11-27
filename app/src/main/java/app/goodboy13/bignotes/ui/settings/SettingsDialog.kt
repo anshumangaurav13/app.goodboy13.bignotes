@@ -133,6 +133,8 @@ fun SettingsDialog(
     onStrokeStabilizationEnabledChange: (Boolean) -> Unit = {},
     strokeStabilizationLevel: Float = 0.50f,
     onStrokeStabilizationLevelChange: (Float) -> Unit = {},
+    motionPredictionEnabled: Boolean = true,
+    onMotionPredictionEnabledChange: (Boolean) -> Unit = {},
     multiFingerGesturesEnabled: Boolean = true,
     onMultiFingerGesturesEnabledChange: (Boolean) -> Unit = {},
     shapeSnappingEnabled: Boolean = true,
@@ -379,6 +381,8 @@ fun SettingsDialog(
                                     onStrokeStabilizationEnabledChange = onStrokeStabilizationEnabledChange,
                                     strokeStabilizationLevel = strokeStabilizationLevel,
                                     onStrokeStabilizationLevelChange = onStrokeStabilizationLevelChange,
+                                    motionPredictionEnabled = motionPredictionEnabled,
+                                    onMotionPredictionEnabledChange = onMotionPredictionEnabledChange,
                                     shapeSnappingEnabled = shapeSnappingEnabled,
                                     onShapeSnappingEnabledChange = onShapeSnappingEnabledChange,
                                     shapeSnapDelayMs = shapeSnapDelayMs,
@@ -511,6 +515,8 @@ private fun PenStylusDetail(
     onStrokeStabilizationEnabledChange: (Boolean) -> Unit,
     strokeStabilizationLevel: Float,
     onStrokeStabilizationLevelChange: (Float) -> Unit,
+    motionPredictionEnabled: Boolean,
+    onMotionPredictionEnabledChange: (Boolean) -> Unit,
     shapeSnappingEnabled: Boolean,
     onShapeSnappingEnabledChange: (Boolean) -> Unit,
     shapeSnapDelayMs: Long,
@@ -613,6 +619,34 @@ private fun PenStylusDetail(
                 valueRange = 0.05f..1.0f,
                 steps = 18,
                 modifier = Modifier.fillMaxWidth().height(24.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "Motion Prediction",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Predicts upcoming stylus trajectory ahead of display scanout using AndroidX MotionEventPredictor",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = motionPredictionEnabled,
+                onCheckedChange = onMotionPredictionEnabledChange,
+                modifier = Modifier.scale(0.8f)
             )
         }
     }

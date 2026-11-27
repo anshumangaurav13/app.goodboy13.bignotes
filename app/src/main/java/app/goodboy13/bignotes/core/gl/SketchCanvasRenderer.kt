@@ -27,7 +27,9 @@ data class FrontBufferPacket(
     val rawDabs: FloatArray? = null,
     val rawDabCount: Int = 0,
     val rawSegments: FloatArray? = null,
-    val rawSegmentCount: Int = 0
+    val rawSegmentCount: Int = 0,
+    val predictedSegments: FloatArray? = null,
+    val predictedSegmentCount: Int = 0
 )
 
 class SketchCanvasRenderer(
@@ -232,6 +234,16 @@ class SketchCanvasRenderer(
     private var frontBufferDirectByteBuffer: ByteBuffer? = null
     private var frontBufferFloatBuffer: FloatBuffer? = null
     private var frontBufferCapacityVertices = 4096
+
+    // Ephemeral Motion Prediction scissor-restore tracking for front buffer
+    private var activeConfirmedSegments = FloatArray(512 * 16)
+    private var activeConfirmedSegCount = 0
+    private var hasLastPrediction = false
+    private var lastPredWorldMinX = 0f
+    private var lastPredWorldMinY = 0f
+    private var lastPredWorldMaxX = 0f
+    private var lastPredWorldMaxY = 0f
+    private val predWorldToBufferMatrix = FloatArray(16)
 
     fun getOrCreateMesh(stroke: Stroke): CachedStrokeMesh {
         val cached = meshCache[stroke.id]?.get()
@@ -649,10 +661,13 @@ class SketchCanvasRenderer(
         Matrix.multiplyMM(frontBufferMvpMatrix, 0, screenProjectionMatrix, 0, currentWorldToViewMatrix, 0)
 
         val hasRawSegments = param.rawSegments != null && param.rawSegmentCount > 0
+        val hasPredictedSegments = param.predictedSegments != null && param.predictedSegmentCount > 0
         val hasRawDabs = param.rawDabs != null && param.rawDabCount > 0
         val hasListDabs = param.dabs.isNotEmpty()
         if (param.clearBeforeDraw) {
-            if (!hasRawSegments && !hasRawDabs && !hasListDabs) {
+            activeConfirmedSegCount = 0
+            hasLastPrediction = false
+            if (!hasRawSegments && !hasPredictedSegments && !hasRawDabs && !hasListDabs) {
                 GLES30.glClearColor(0.0f, 0.0f, 0.0f, 0.0f)
                 GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
                 return
@@ -666,8 +681,12 @@ class SketchCanvasRenderer(
                     currentWorldToViewMatrix
                 )
             }
+        } else if (hasLastPrediction) {
+            // Erase only the tiny dirty scissor rect around the previous frame's predicted tip before drawing new segments
+            restorePredictionScissorPatch(width, height, bufferInfo.width, bufferInfo.height, transform)
         }
-        if (!hasRawSegments && !hasRawDabs && !hasListDabs) return
+
+        if (!hasRawSegments && !hasPredictedSegments && !hasRawDabs && !hasListDabs) return
 
         val shader = graphiteShader ?: return
 
@@ -686,24 +705,26 @@ class SketchCanvasRenderer(
         shader.invertColors = isDarkMode
         shader.use(frontBufferMvpMatrix, noiseTextureId)
 
-        val itemCount = when {
-            hasRawSegments -> param.rawSegmentCount
-            hasRawDabs -> param.rawDabCount
-            else -> param.dabs.size
-        }
-        val targetBuf = getFrontBuffer(itemCount * 6)
-        val mesh = when {
-            hasRawSegments -> StrokeTessellator.tessellateRawSegments(
-                param.rawSegments!!,
-                param.rawSegmentCount,
+        if (hasRawSegments) {
+            val segs = param.rawSegments!!
+            val count = param.rawSegmentCount
+            appendConfirmedFrontSegments(segs, count)
+            val targetBuf = getFrontBuffer(count * 6)
+            val mesh = StrokeTessellator.tessellateRawSegments(
+                segs,
+                count,
                 currentTone,
                 currentBaseWidth,
                 targetBuf,
                 colorRgb = currentColorRgb,
                 isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter
+                isHighlighter = isCurrentHighlighter,
+                targetDirectByteBuffer = frontBufferDirectByteBuffer
             )
-            hasRawDabs -> StrokeTessellator.tessellateRawDabs(
+            shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+        } else if (hasRawDabs) {
+            val targetBuf = getFrontBuffer(param.rawDabCount * 6)
+            val mesh = StrokeTessellator.tessellateRawDabs(
                 param.rawDabs!!,
                 param.rawDabCount,
                 currentTone,
@@ -713,7 +734,10 @@ class SketchCanvasRenderer(
                 isInk = isCurrentInk,
                 isHighlighter = isCurrentHighlighter
             )
-            else -> StrokeTessellator.tessellateDabs(
+            shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+        } else if (hasListDabs) {
+            val targetBuf = getFrontBuffer(param.dabs.size * 6)
+            val mesh = StrokeTessellator.tessellateDabs(
                 param.dabs,
                 currentTone,
                 currentBaseWidth,
@@ -722,8 +746,151 @@ class SketchCanvasRenderer(
                 isInk = isCurrentInk,
                 isHighlighter = isCurrentHighlighter
             )
+            shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
         }
-        shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+
+        if (hasPredictedSegments) {
+            val predSegs = param.predictedSegments!!
+            val predCount = param.predictedSegmentCount
+            updateLastPredictionWorldBounds(predSegs, predCount)
+            val predBuf = getFrontBuffer(predCount * 6)
+            val predMesh = StrokeTessellator.tessellateRawSegments(
+                predSegs,
+                predCount,
+                currentTone,
+                currentBaseWidth,
+                predBuf,
+                colorRgb = currentColorRgb,
+                isInk = isCurrentInk,
+                isHighlighter = isCurrentHighlighter,
+                targetDirectByteBuffer = frontBufferDirectByteBuffer
+            )
+            shader.renderMesh(predMesh.vertexBuffer, predMesh.vertexCount)
+        }
+    }
+
+    private fun appendConfirmedFrontSegments(segments: FloatArray, count: Int) {
+        val needed = (activeConfirmedSegCount + count) * 16
+        if (needed > activeConfirmedSegments.size) {
+            var newCap = activeConfirmedSegments.size * 2
+            while (newCap < needed) newCap *= 2
+            activeConfirmedSegments = activeConfirmedSegments.copyOf(newCap)
+        }
+        System.arraycopy(segments, 0, activeConfirmedSegments, activeConfirmedSegCount * 16, count * 16)
+        activeConfirmedSegCount += count
+    }
+
+    private fun updateLastPredictionWorldBounds(segments: FloatArray, count: Int) {
+        val margin = inkBleedConfig.quadMarginRatio
+        val maxAniso = if (isCurrentHighlighter || isCurrentInk) 1.0f else 2.25f
+        val pad = when {
+            isCurrentHighlighter -> maxOf(currentBaseWidth * 2.5f, 6.0f) + 4.0f
+            isCurrentInk -> (currentBaseWidth * 0.5f) * (1.0f + margin) + 4.0f
+            else -> maxOf(currentBaseWidth * 0.5f, 0.8f) * maxAniso + 4.0f
+        }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var off = 0
+        for (i in 0 until count) {
+            val x0 = segments[off]
+            val y0 = segments[off + 1]
+            val x1 = segments[off + 6]
+            val y1 = segments[off + 7]
+            if (x0 < minX) minX = x0
+            if (x1 < minX) minX = x1
+            if (x0 > maxX) maxX = x0
+            if (x1 > maxX) maxX = x1
+            if (y0 < minY) minY = y0
+            if (y1 < minY) minY = y1
+            if (y0 > maxY) maxY = y0
+            if (y1 > maxY) maxY = y1
+            off += 16
+        }
+        if (minX <= maxX && minY <= maxY) {
+            lastPredWorldMinX = minX - pad
+            lastPredWorldMinY = minY - pad
+            lastPredWorldMaxX = maxX + pad
+            lastPredWorldMaxY = maxY + pad
+            hasLastPrediction = true
+        }
+    }
+
+    private fun restorePredictionScissorPatch(
+        viewWidth: Int,
+        viewHeight: Int,
+        bufW: Int,
+        bufH: Int,
+        transform: FloatArray
+    ) {
+        hasLastPrediction = false
+        Matrix.multiplyMM(predWorldToBufferMatrix, 0, transform, 0, currentWorldToViewMatrix, 0)
+
+        var bMinX = Float.POSITIVE_INFINITY
+        var bMinY = Float.POSITIVE_INFINITY
+        var bMaxX = Float.NEGATIVE_INFINITY
+        var bMaxY = Float.NEGATIVE_INFINITY
+        val wxArr = floatArrayOf(lastPredWorldMinX, lastPredWorldMaxX, lastPredWorldMaxX, lastPredWorldMinX)
+        val wyArr = floatArrayOf(lastPredWorldMinY, lastPredWorldMinY, lastPredWorldMaxY, lastPredWorldMaxY)
+        val m = predWorldToBufferMatrix
+        for (i in 0 until 4) {
+            val bx = m[0] * wxArr[i] + m[4] * wyArr[i] + m[12]
+            val by = m[1] * wxArr[i] + m[5] * wyArr[i] + m[13]
+            if (bx < bMinX) bMinX = bx
+            if (by < bMinY) bMinY = by
+            if (bx > bMaxX) bMaxX = bx
+            if (by > bMaxY) bMaxY = by
+        }
+
+        val sx0 = (kotlin.math.floor(bMinX.toDouble()).toInt() - 4).coerceIn(0, bufW)
+        val sy0 = (kotlin.math.floor(bMinY.toDouble()).toInt() - 4).coerceIn(0, bufH)
+        val sx1 = (kotlin.math.ceil(bMaxX.toDouble()).toInt() + 4).coerceIn(0, bufW)
+        val sy1 = (kotlin.math.ceil(bMaxY.toDouble()).toInt() + 4).coerceIn(0, bufH)
+        val sw = sx1 - sx0
+        val sh = sy1 - sy0
+        if (sw <= 0 || sh <= 0) return
+
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glScissor(sx0, sy0, sw, sh)
+
+        if (!blitOrRefreshCommittedFbo(viewWidth, viewHeight, bufW, bufH, screenProjectionMatrix, allowInteractiveWarp = false)) {
+            renderSceneBackground(viewWidth.toFloat(), viewHeight.toFloat(), frontBufferMvpMatrix, currentWorldToViewMatrix)
+        }
+
+        val shader = graphiteShader
+        if (shader != null && activeConfirmedSegCount > 0) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            if (isCurrentInk && !isDarkMode) {
+                GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            } else {
+                GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            }
+            applyInkShaderParams()
+            shader.invertColors = isDarkMode
+            shader.use(frontBufferMvpMatrix, noiseTextureId)
+            val targetBuf = getFrontBuffer(activeConfirmedSegCount * 6)
+            val mesh = StrokeTessellator.tessellateRawSegmentsInRect(
+                activeConfirmedSegments,
+                activeConfirmedSegCount,
+                lastPredWorldMinX,
+                lastPredWorldMinY,
+                lastPredWorldMaxX,
+                lastPredWorldMaxY,
+                currentTone,
+                currentBaseWidth,
+                targetBuf,
+                frontBufferDirectByteBuffer,
+                colorRgb = currentColorRgb,
+                isInk = isCurrentInk,
+                isHighlighter = isCurrentHighlighter
+            )
+            if (mesh.vertexCount > 0) {
+                shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+            }
+        }
+
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
     }
 
     override fun onDrawMultiBufferedLayer(

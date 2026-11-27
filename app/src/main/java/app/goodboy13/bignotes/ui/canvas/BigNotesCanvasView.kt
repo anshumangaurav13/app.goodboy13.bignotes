@@ -116,6 +116,7 @@ fun BigNotesCanvasView(
     velocityThinning: Float = 0.60f,
     strokeStabilizationEnabled: Boolean = true,
     strokeStabilizationLevel: Float = 0.50f,
+    motionPredictionEnabled: Boolean = true,
     pageFormat: PageFormat = PageFormat.A4,
     margin: PdfMargin = PdfMargin.NONE,
     showPageSeparators: Boolean = true,
@@ -177,6 +178,7 @@ fun BigNotesCanvasView(
                     this.velocityThinning = velocityThinning
                     this.strokeStabilizationEnabled = strokeStabilizationEnabled
                     this.strokeStabilizationLevel = strokeStabilizationLevel
+                    this.motionPredictionEnabled = motionPredictionEnabled
                     this.onStrokeStarted = onStrokeStarted
                     renderer.currentTone = PencilTone.INK_BLACK
                     renderer.currentBaseWidth = strokeSize
@@ -249,6 +251,7 @@ fun BigNotesCanvasView(
                 view.velocityThinning = velocityThinning
                 view.strokeStabilizationEnabled = strokeStabilizationEnabled
                 view.strokeStabilizationLevel = strokeStabilizationLevel
+                view.motionPredictionEnabled = motionPredictionEnabled
                 view.onStrokeStarted = onStrokeStarted
                 view.renderer.currentBaseWidth = strokeSize
                 view.eraserRadius = eraserRadius

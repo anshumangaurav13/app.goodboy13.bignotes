@@ -63,6 +63,8 @@ fun InkPenTuningPopover(
     onStrokeStabilizationEnabledChange: (Boolean) -> Unit,
     strokeStabilizationLevel: Float,
     onStrokeStabilizationLevelChange: (Float) -> Unit,
+    motionPredictionEnabled: Boolean = true,
+    onMotionPredictionEnabledChange: ((Boolean) -> Unit)? = null,
     pressureBezier: BezierControlPoints,
     onPressureBezierChange: (BezierControlPoints) -> Unit,
     velocityBezier: BezierControlPoints,
@@ -303,6 +305,24 @@ fun InkPenTuningPopover(
                                 formattedValue = "${(strokeStabilizationLevel * 100f).roundToInt()}%",
                                 onValueChange = onStrokeStabilizationLevelChange
                             )
+                        }
+
+                        if (onMotionPredictionEnabledChange != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Motion Prediction",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Switch(
+                                    checked = motionPredictionEnabled,
+                                    onCheckedChange = onMotionPredictionEnabledChange,
+                                    modifier = Modifier.scale(0.75f)
+                                )
+                            }
                         }
 
                         Text(

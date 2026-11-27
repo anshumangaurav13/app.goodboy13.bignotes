@@ -292,6 +292,15 @@ class SketchCanvasView @JvmOverloads constructor(
         StrokeStabilizationConfig(enabled = strokeStabilizationEnabled, level = strokeStabilizationLevel)
     )
 
+    // AndroidX Motion Prediction for minimal stylus-to-photon lag
+    var motionPredictionEnabled: Boolean = true
+    private val motionEventPredictor by lazy {
+        androidx.input.motionprediction.MotionEventPredictor.newInstance(this)
+    }
+    private val predSegmentPool = Array(4) { FloatArray(64 * app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT) }
+    private var predSegmentPoolIdx = 0
+    private var hasPredictedTailInStroke = false
+
     // Stylus Velocity Tracker for dynamic pen thinning and EMA filtering
     private var lastPointX = 0f
     private var lastPointY = 0f
@@ -1102,6 +1111,10 @@ class SketchCanvasView @JvmOverloads constructor(
                         if (isErasing) {
                             startEraserSession(sx, sy, wx, wy, effectiveEraserMode)
                         } else {
+                            if (motionPredictionEnabled) {
+                                motionEventPredictor.record(event)
+                            }
+                            hasPredictedTailInStroke = false
                             if (holdToEraseEnabled) {
                                 scheduleHoldToEraseTimer(wx, wy, sx, sy)
                             }
@@ -1127,6 +1140,9 @@ class SketchCanvasView @JvmOverloads constructor(
                     if (isErasing) {
                         performEraserMove(sx, sy, wx, wy, effectiveEraserMode)
                     } else {
+                        if (motionPredictionEnabled) {
+                            motionEventPredictor.record(event)
+                        }
                         performPencilMove(event, stylusPointerIndex, effPressure, wx, wy)
                     }
                     return true
@@ -1136,6 +1152,9 @@ class SketchCanvasView @JvmOverloads constructor(
                     if (event.actionMasked == MotionEvent.ACTION_UP || event.actionIndex == stylusPointerIndex) {
                         cancelHoldToEraseTimer()
                         cancelShapeSnapTimer()
+                        if (!isErasing && motionPredictionEnabled) {
+                            motionEventPredictor.record(event)
+                        }
 
                         if (isHoldToEraseActive) {
                             finalizeEraserSession(effectiveEraserMode)
@@ -1173,7 +1192,8 @@ class SketchCanvasView @JvmOverloads constructor(
                                         catchUpSegs += gen.addPointRaw(p, poolBuf, catchUpSegs * stride, isFinal = isFinal)
                                     }
                                 }
-                                if (catchUpSegs > 0) {
+                                if (catchUpSegs > 0 || hasPredictedTailInStroke) {
+                                    hasPredictedTailInStroke = false
                                     frontBufferedRenderer?.renderFrontBufferedLayer(
                                         FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = catchUpSegs, clearBeforeDraw = false)
                                     )
@@ -1181,6 +1201,12 @@ class SketchCanvasView @JvmOverloads constructor(
                             } else {
                                 if (lastPoint == null) {
                                     activeStrokePoints.add(StrokePoint(wx, wy, commitPressure, event.eventTime, curTimeNanos, curTilt, curOrient, 0f))
+                                    if (hasPredictedTailInStroke) {
+                                        hasPredictedTailInStroke = false
+                                        frontBufferedRenderer?.renderFrontBufferedLayer(
+                                            FrontBufferPacket(clearBeforeDraw = false)
+                                        )
+                                    }
                                 } else {
                                     val dist = kotlin.math.hypot((wx - lastPoint.x).toDouble(), (wy - lastPoint.y).toDouble()).toFloat()
                                     if (dist >= 0.5f) {
@@ -1191,12 +1217,18 @@ class SketchCanvasView @JvmOverloads constructor(
                                             val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
                                             rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
                                             val finalSegCount = gen.addPointRaw(curPt, poolBuf, 0, isFinal = true)
-                                            if (finalSegCount > 0) {
+                                            if (finalSegCount > 0 || hasPredictedTailInStroke) {
+                                                hasPredictedTailInStroke = false
                                                 frontBufferedRenderer?.renderFrontBufferedLayer(
                                                     FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = finalSegCount, clearBeforeDraw = false)
                                                 )
                                             }
                                         }
+                                    } else if (hasPredictedTailInStroke) {
+                                        hasPredictedTailInStroke = false
+                                        frontBufferedRenderer?.renderFrontBufferedLayer(
+                                            FrontBufferPacket(clearBeforeDraw = false)
+                                        )
                                     }
                                 }
                             }
@@ -1207,6 +1239,10 @@ class SketchCanvasView @JvmOverloads constructor(
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
+                    if (!isErasing && motionPredictionEnabled) {
+                        motionEventPredictor.record(event)
+                    }
+                    hasPredictedTailInStroke = false
                     cancelHoldToEraseTimer()
                     cancelShapeSnapTimer()
                     strokeStabilizer.reset()
@@ -1754,9 +1790,71 @@ class SketchCanvasView @JvmOverloads constructor(
         activeStrokePoints.add(ptToAdd)
         totalRawSegments += gen.addPointRaw(ptToAdd, poolBuf, totalRawSegments * stride)
 
-        if (totalRawSegments > 0) {
+        var predBuf: FloatArray? = null
+        var predSegCount = 0
+        if (motionPredictionEnabled) {
+            val predEvent = motionEventPredictor.predict()
+            if (predEvent != null) {
+                try {
+                    val targetPtrId = event.getPointerId(stylusPointerIndex)
+                    var predIdx = predEvent.findPointerIndex(targetPtrId)
+                    if (predIdx < 0 && predEvent.pointerCount > 0) {
+                        predIdx = 0
+                    }
+                    if (predIdx >= 0) {
+                        val predPoints = ArrayList<StrokePoint>(predEvent.historySize + 1)
+                        val histCount = predEvent.historySize
+                        for (h in 0 until histCount) {
+                            val (pwx, pwy) = screenToWorld(predEvent.getHistoricalX(predIdx, h), predEvent.getHistoricalY(predIdx, h))
+                            predPoints.add(
+                                StrokePoint(
+                                    x = pwx,
+                                    y = pwy,
+                                    pressure = finalEffPressure,
+                                    timeMillis = predEvent.getHistoricalEventTime(h),
+                                    timeNanos = getEventTimeNanos(predEvent, h),
+                                    tilt = curTilt,
+                                    orientation = curOrient,
+                                    speed = speedFactor
+                                )
+                            )
+                        }
+                        val (pwx, pwy) = screenToWorld(predEvent.getX(predIdx), predEvent.getY(predIdx))
+                        predPoints.add(
+                            StrokePoint(
+                                x = pwx,
+                                y = pwy,
+                                pressure = finalEffPressure,
+                                timeMillis = predEvent.eventTime,
+                                timeNanos = curTimeNanos + 8_000_000L,
+                                tilt = curTilt,
+                                orientation = curOrient,
+                                speed = speedFactor
+                            )
+                        )
+                        val buf = predSegmentPool[predSegmentPoolIdx]
+                        predSegmentPoolIdx = (predSegmentPoolIdx + 1) % predSegmentPool.size
+                        predSegCount = gen.emitEphemeralTail(predPoints, buf, 0)
+                        if (predSegCount > 0) {
+                            predBuf = buf
+                        }
+                    }
+                } finally {
+                    predEvent.recycle()
+                }
+            }
+        }
+
+        if (totalRawSegments > 0 || predSegCount > 0 || hasPredictedTailInStroke) {
+            hasPredictedTailInStroke = predSegCount > 0
             frontBufferedRenderer?.renderFrontBufferedLayer(
-                FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = totalRawSegments, clearBeforeDraw = false)
+                FrontBufferPacket(
+                    rawSegments = poolBuf,
+                    rawSegmentCount = totalRawSegments,
+                    predictedSegments = predBuf,
+                    predictedSegmentCount = predSegCount,
+                    clearBeforeDraw = false
+                )
             )
         }
     }

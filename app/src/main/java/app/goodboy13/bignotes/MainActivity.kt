@@ -256,6 +256,9 @@ fun BigNotesMainScreen(
     var strokeStabilizationLevel by remember {
         mutableFloatStateOf(prefs.getFloat("stroke_stabilization_level", 0.50f))
     }
+    var motionPredictionEnabled by remember {
+        mutableStateOf(prefs.getBoolean("motion_prediction_enabled", true))
+    }
     var noteSortOrder by remember {
         val savedOrder = prefs.getString("note_sort_order", NoteSortOrder.MODIFIED_DESC.name) ?: NoteSortOrder.MODIFIED_DESC.name
         mutableStateOf(try { NoteSortOrder.valueOf(savedOrder) } catch (e: Exception) { NoteSortOrder.MODIFIED_DESC })
@@ -807,13 +810,14 @@ fun BigNotesMainScreen(
         }
     }
 
-    // Update stylus pressure curve, velocity curve, and stroke stabilization on canvas
-    LaunchedEffect(pressureBezierConfig, velocityBezierConfig, strokeStabilizationEnabled, strokeStabilizationLevel, canvasView) {
+    // Update stylus pressure curve, velocity curve, stroke stabilization, and motion prediction on canvas
+    LaunchedEffect(pressureBezierConfig, velocityBezierConfig, strokeStabilizationEnabled, strokeStabilizationLevel, motionPredictionEnabled, canvasView) {
         val view = canvasView ?: return@LaunchedEffect
         view.bezierConfig = pressureBezierConfig
         view.velocityBezierConfig = velocityBezierConfig
         view.strokeStabilizationEnabled = strokeStabilizationEnabled
         view.strokeStabilizationLevel = strokeStabilizationLevel
+        view.motionPredictionEnabled = motionPredictionEnabled
     }
 
     // Load active note strokes and images asynchronously when note or canvas changes
@@ -960,6 +964,7 @@ fun BigNotesMainScreen(
             velocityBezierConfig = velocityBezierConfig,
             strokeStabilizationEnabled = strokeStabilizationEnabled,
             strokeStabilizationLevel = strokeStabilizationLevel,
+            motionPredictionEnabled = motionPredictionEnabled,
             pageFormat = selectedPdfPageFormat,
             margin = selectedPdfMargin,
             showPageSeparators = showPageSeparators,
@@ -1355,6 +1360,12 @@ fun BigNotesMainScreen(
                 canvasView?.strokeStabilizationLevel = level
                 prefs.edit().putFloat("stroke_stabilization_level", level).apply()
             },
+            motionPredictionEnabled = motionPredictionEnabled,
+            onMotionPredictionEnabledChange = { enabled ->
+                motionPredictionEnabled = enabled
+                canvasView?.motionPredictionEnabled = enabled
+                prefs.edit().putBoolean("motion_prediction_enabled", enabled).apply()
+            },
             pressureBezier = pressureBezierConfig,
             onPressureBezierChange = { newCurve ->
                 pressureBezierConfig = newCurve
@@ -1610,6 +1621,12 @@ fun BigNotesMainScreen(
                 strokeStabilizationLevel = level
                 canvasView?.strokeStabilizationLevel = level
                 prefs.edit().putFloat("stroke_stabilization_level", level).apply()
+            },
+            motionPredictionEnabled = motionPredictionEnabled,
+            onMotionPredictionEnabledChange = { enabled ->
+                motionPredictionEnabled = enabled
+                canvasView?.motionPredictionEnabled = enabled
+                prefs.edit().putBoolean("motion_prediction_enabled", enabled).apply()
             },
             multiFingerGesturesEnabled = multiFingerGesturesEnabled,
             onMultiFingerGesturesEnabledChange = { enabled ->
