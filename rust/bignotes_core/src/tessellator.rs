@@ -328,3 +328,195 @@ pub fn tessellate_stroke(
 
     out
 }
+
+pub const RAW_SEGMENT_STRIDE: usize = 16;
+
+/// Tessellates packed live `LiveSegmentGenerator` segments directly into `out`.
+/// Returns total vertices emitted (`segment_count * 6`).
+#[allow(clippy::too_many_arguments)]
+pub fn tessellate_raw_segments_into(
+    raw_segments: &[f32],
+    segment_count: usize,
+    base_width: f32,
+    color_rgb: i64,
+    is_ink: bool,
+    is_highlighter: bool,
+    quad_margin_ratio: f32,
+    out: &mut [f32],
+) -> usize {
+    if segment_count == 0
+        || raw_segments.len() < segment_count * RAW_SEGMENT_STRIDE
+        || out.len() < segment_count * FLOATS_PER_SEGMENT
+    {
+        return 0;
+    }
+
+    let graphite_tone_id = if is_highlighter {
+        5.5
+    } else if is_ink {
+        3.5
+    } else {
+        get_graphite_density(color_rgb)
+    };
+    let (r, g, b, base_alpha) = resolve_color(color_rgb, is_ink, is_highlighter);
+
+    let mut out_offset = 0;
+    let mut seg_off = 0;
+    for _ in 0..segment_count {
+        let p0 = StrokePoint::with_dynamics(
+            raw_segments[seg_off],
+            raw_segments[seg_off + 1],
+            raw_segments[seg_off + 2],
+            0,
+            raw_segments[seg_off + 3],
+            raw_segments[seg_off + 4],
+            raw_segments[seg_off + 5],
+        );
+        let p1 = StrokePoint::with_dynamics(
+            raw_segments[seg_off + 6],
+            raw_segments[seg_off + 7],
+            raw_segments[seg_off + 8],
+            0,
+            raw_segments[seg_off + 9],
+            raw_segments[seg_off + 10],
+            raw_segments[seg_off + 11],
+        );
+        let m0x = raw_segments[seg_off + 12];
+        let m0y = raw_segments[seg_off + 13];
+        let m1x = raw_segments[seg_off + 14];
+        let m1y = raw_segments[seg_off + 15];
+        seg_off += RAW_SEGMENT_STRIDE;
+
+        emit_segment_quad(
+            out,
+            out_offset,
+            p0,
+            p1,
+            m0x,
+            m0y,
+            m1x,
+            m1y,
+            base_width,
+            r,
+            g,
+            b,
+            base_alpha,
+            graphite_tone_id,
+            is_ink,
+            is_highlighter,
+            quad_margin_ratio,
+        );
+        out_offset += FLOATS_PER_SEGMENT;
+    }
+
+    segment_count * VERTICES_PER_SEGMENT
+}
+
+/// Tessellates ONLY live raw segments whose padded world AABB intersects `[rect_min_x..rect_max_x, rect_min_y..rect_max_y]`.
+/// Used during scissor-isolated front-buffer motion prediction restoration so only the dirty patch around
+/// the previous predicted tail is re-emitted. Returns total vertices emitted.
+#[allow(clippy::too_many_arguments)]
+pub fn tessellate_raw_segments_in_rect_into(
+    raw_segments: &[f32],
+    segment_count: usize,
+    rect_min_x: f32,
+    rect_min_y: f32,
+    rect_max_x: f32,
+    rect_max_y: f32,
+    base_width: f32,
+    color_rgb: i64,
+    is_ink: bool,
+    is_highlighter: bool,
+    quad_margin_ratio: f32,
+    out: &mut [f32],
+) -> usize {
+    if segment_count == 0 || raw_segments.len() < segment_count * RAW_SEGMENT_STRIDE {
+        return 0;
+    }
+
+    let graphite_tone_id = if is_highlighter {
+        5.5
+    } else if is_ink {
+        3.5
+    } else {
+        get_graphite_density(color_rgb)
+    };
+    let (r, g, b, base_alpha) = resolve_color(color_rgb, is_ink, is_highlighter);
+
+    let max_aniso = if is_highlighter || is_ink { 1.0 } else { 2.25 };
+    let pad = if is_highlighter {
+        (base_width * 2.5).max(6.0) + 1.0
+    } else if is_ink {
+        (base_width * 0.5) * (1.0 + quad_margin_ratio) + 1.5
+    } else {
+        (base_width * 0.5).max(0.8) * max_aniso + 1.5
+    };
+
+    let mut emitted_segments = 0usize;
+    let max_out_segments = out.len() / FLOATS_PER_SEGMENT;
+    let mut seg_off = 0;
+
+    for _ in 0..segment_count {
+        if emitted_segments >= max_out_segments {
+            break;
+        }
+        let x0 = raw_segments[seg_off];
+        let y0 = raw_segments[seg_off + 1];
+        let x1 = raw_segments[seg_off + 6];
+        let y1 = raw_segments[seg_off + 7];
+
+        let s_min_x = x0.min(x1) - pad;
+        let s_max_x = x0.max(x1) + pad;
+        let s_min_y = y0.min(y1) - pad;
+        let s_max_y = y0.max(y1) + pad;
+
+        if s_max_x >= rect_min_x && s_min_x <= rect_max_x && s_max_y >= rect_min_y && s_min_y <= rect_max_y {
+            let p0 = StrokePoint::with_dynamics(
+                x0,
+                y0,
+                raw_segments[seg_off + 2],
+                0,
+                raw_segments[seg_off + 3],
+                raw_segments[seg_off + 4],
+                raw_segments[seg_off + 5],
+            );
+            let p1 = StrokePoint::with_dynamics(
+                x1,
+                y1,
+                raw_segments[seg_off + 8],
+                0,
+                raw_segments[seg_off + 9],
+                raw_segments[seg_off + 10],
+                raw_segments[seg_off + 11],
+            );
+            let m0x = raw_segments[seg_off + 12];
+            let m0y = raw_segments[seg_off + 13];
+            let m1x = raw_segments[seg_off + 14];
+            let m1y = raw_segments[seg_off + 15];
+
+            emit_segment_quad(
+                out,
+                emitted_segments * FLOATS_PER_SEGMENT,
+                p0,
+                p1,
+                m0x,
+                m0y,
+                m1x,
+                m1y,
+                base_width,
+                r,
+                g,
+                b,
+                base_alpha,
+                graphite_tone_id,
+                is_ink,
+                is_highlighter,
+                quad_margin_ratio,
+            );
+            emitted_segments += 1;
+        }
+        seg_off += RAW_SEGMENT_STRIDE;
+    }
+
+    emitted_segments * VERTICES_PER_SEGMENT
+}

@@ -1,5 +1,6 @@
 package app.goodboy13.bignotes.core.eraser
 
+import app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator
 import app.goodboy13.bignotes.core.model.Stroke
 import app.goodboy13.bignotes.core.model.StrokePoint
 import java.util.UUID
@@ -32,10 +33,22 @@ object EraserEngine {
      * Checks if any segment of a stroke intersects the circular eraser area.
      */
     fun doesStrokeIntersectCircle(stroke: Stroke, cx: Float, cy: Float, radius: Float): Boolean {
-        val threshold = radius + stroke.baseWidth * 0.5f
-        val threshSq = threshold * threshold
         val pts = stroke.points
         if (pts.isEmpty()) return false
+        if (NativeStrokeTessellator.isAvailable && pts.size >= 4) {
+            val coords = FloatArray(pts.size * 2)
+            var idx = 0
+            for (i in pts.indices) {
+                val p = pts[i]
+                coords[idx++] = p.x
+                coords[idx++] = p.y
+            }
+            return NativeStrokeTessellator.nativeDoesStrokeIntersectCircle(
+                coords, pts.size, cx, cy, radius, stroke.baseWidth
+            )
+        }
+        val threshold = radius + stroke.baseWidth * 0.5f
+        val threshSq = threshold * threshold
         if (pts.size == 1) {
             val dx = pts[0].x - cx
             val dy = pts[0].y - cy
@@ -82,6 +95,56 @@ object EraserEngine {
     fun clipStrokeByCircle(stroke: Stroke, cx: Float, cy: Float, radius: Float): List<Stroke> {
         val pts = stroke.points
         if (pts.isEmpty()) return emptyList()
+
+        if (NativeStrokeTessellator.isAvailable && pts.size >= 4) {
+            val baseTimeMs = pts[0].timeMillis
+            val packed = FloatArray(pts.size * NativeStrokeTessellator.ERASER_FLOATS_PER_POINT)
+            var idx = 0
+            for (i in pts.indices) {
+                val p = pts[i]
+                packed[idx++] = p.x
+                packed[idx++] = p.y
+                packed[idx++] = p.pressure
+                packed[idx++] = (p.timeMillis - baseTimeMs).toFloat()
+                packed[idx++] = p.tilt
+                packed[idx++] = p.orientation
+                packed[idx++] = p.speed
+            }
+            val res = NativeStrokeTessellator.nativeClipStrokeByCircle(packed, pts.size, cx, cy, radius)
+                ?: return listOf(stroke)
+            if (res.isEmpty()) return emptyList()
+            val subCount = res[0].toInt()
+            val out = ArrayList<Stroke>(subCount)
+            var pos = 1
+            for (s in 0 until subCount) {
+                val len = res[pos++].toInt()
+                val subPts = ArrayList<StrokePoint>(len)
+                for (k in 0 until len) {
+                    val x = res[pos++]
+                    val y = res[pos++]
+                    val pressure = res[pos++]
+                    val dtMs = res[pos++].toLong()
+                    val tilt = res[pos++]
+                    val orientation = res[pos++]
+                    val speed = res[pos++]
+                    val tm = baseTimeMs + dtMs
+                    subPts.add(
+                        StrokePoint(
+                            x = x,
+                            y = y,
+                            pressure = pressure,
+                            timeMillis = tm,
+                            timeNanos = tm * 1_000_000L,
+                            tilt = tilt,
+                            orientation = orientation,
+                            speed = speed
+                        )
+                    )
+                }
+                out.add(stroke.copy(id = UUID.randomUUID().toString(), points = subPts))
+            }
+            return out
+        }
 
         val radSq = radius * radius
 

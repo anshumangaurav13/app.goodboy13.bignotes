@@ -170,6 +170,47 @@ class LiveSegmentGenerator {
         return 1
     }
 
+    /**
+     * Emits temporary predicted tail segments starting from the current confirmed endpoint
+     * without mutating any generator state. The final emitted segment leaves `m1 = (0, 0)`
+     * so the predicted tip renders a clean rounded cap.
+     */
+    fun emitEphemeralTail(tailPoints: List<StrokePoint>, out: FloatArray, startOffset: Int = 0): Int {
+        var curPrev = prevPt ?: return 0
+        var curHasTan = hasPrevTangent
+        var curTx = prevTx
+        var curTy = prevTy
+        var offset = startOffset
+        var count = 0
+
+        for (i in tailPoints.indices) {
+            val pt = tailPoints[i]
+            val dx = pt.x - curPrev.x
+            val dy = pt.y - curPrev.y
+            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (len < 0.15f) continue
+            if (offset + FLOATS_PER_SEGMENT > out.size) break
+
+            val tx = dx / len
+            val ty = dy / len
+            val m0x = if (curHasTan) curTx else tx
+            val m0y = if (curHasTan) curTy else ty
+            val isLast = i == tailPoints.lastIndex
+            val m1x = if (isLast) 0f else tx
+            val m1y = if (isLast) 0f else ty
+
+            writeSegment(out, offset, curPrev, pt, m0x, m0y, m1x, m1y)
+            offset += FLOATS_PER_SEGMENT
+            count++
+
+            curPrev = pt
+            curTx = tx
+            curTy = ty
+            curHasTan = true
+        }
+        return count
+    }
+
     private fun writeSegment(
         out: FloatArray,
         offset: Int,
@@ -598,7 +639,8 @@ object StrokeTessellator {
         targetBuffer: FloatBuffer? = null,
         colorRgb: Long = tone.colorRgb,
         isInk: Boolean = tone.isInk,
-        isHighlighter: Boolean = false
+        isHighlighter: Boolean = false,
+        targetDirectByteBuffer: ByteBuffer? = null
     ): TessellatedMesh {
         if (segmentCount <= 0) {
             val emptyBuffer = targetBuffer ?: ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -606,10 +648,7 @@ object StrokeTessellator {
             return TessellatedMesh(emptyBuffer, 0)
         }
 
-        val graphiteToneId = if (isHighlighter) 5.5f else if (isInk) 3.5f else getGraphiteDensity(colorRgb)
-        val (r, g, b, baseAlpha) = resolveColor(tone, colorRgb, isInk = isInk, isHighlighter = isHighlighter)
         val quadMargin = activeInkConfig.quadMarginRatio
-
         val totalVertices = segmentCount * 6
         val floatCount = totalVertices * FLOATS_PER_VERTEX
         val floatBuffer = if (targetBuffer != null && targetBuffer.capacity() >= floatCount) {
@@ -618,6 +657,27 @@ object StrokeTessellator {
         } else {
             ByteBuffer.allocateDirect(floatCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         }
+
+        if (NativeStrokeTessellator.isAvailable && targetDirectByteBuffer != null && targetDirectByteBuffer.isDirect && targetDirectByteBuffer.capacity() >= floatCount * 4) {
+            val verts = NativeStrokeTessellator.nativeTessellateRawSegments(
+                rawSegments,
+                segmentCount,
+                baseWidth,
+                colorRgb,
+                isInk,
+                isHighlighter,
+                quadMargin,
+                targetDirectByteBuffer
+            )
+            if (verts > 0) {
+                floatBuffer.position(0)
+                floatBuffer.limit(verts * FLOATS_PER_VERTEX)
+                return TessellatedMesh(floatBuffer, verts)
+            }
+        }
+
+        val graphiteToneId = if (isHighlighter) 5.5f else if (isInk) 3.5f else getGraphiteDensity(colorRgb)
+        val (r, g, b, baseAlpha) = resolveColor(tone, colorRgb, isInk = isInk, isHighlighter = isHighlighter)
 
         var segOff = 0
         for (i in 0 until segmentCount) {
@@ -654,6 +714,107 @@ object StrokeTessellator {
         floatBuffer.limit(floatCount)
         floatBuffer.position(0)
         return TessellatedMesh(floatBuffer, totalVertices)
+    }
+
+    /**
+     * Tessellates only live segments whose padded world AABB intersects [rectMinX..rectMaxX, rectMinY..rectMaxY].
+     * Used to restore confirmed stroke geometry under a scissor-isolated predicted tail cleanly.
+     */
+    fun tessellateRawSegmentsInRect(
+        rawSegments: FloatArray,
+        segmentCount: Int,
+        rectMinX: Float,
+        rectMinY: Float,
+        rectMaxX: Float,
+        rectMaxY: Float,
+        tone: PencilTone,
+        baseWidth: Float,
+        targetBuffer: FloatBuffer,
+        targetDirectByteBuffer: ByteBuffer?,
+        colorRgb: Long = tone.colorRgb,
+        isInk: Boolean = tone.isInk,
+        isHighlighter: Boolean = false
+    ): TessellatedMesh {
+        if (segmentCount <= 0) {
+            targetBuffer.position(0)
+            targetBuffer.limit(0)
+            return TessellatedMesh(targetBuffer, 0)
+        }
+
+        val quadMargin = activeInkConfig.quadMarginRatio
+        val maxFloats = segmentCount * 6 * FLOATS_PER_VERTEX
+        if (NativeStrokeTessellator.isAvailable && targetDirectByteBuffer != null && targetDirectByteBuffer.isDirect && targetDirectByteBuffer.capacity() >= maxFloats * 4) {
+            val verts = NativeStrokeTessellator.nativeTessellateRawSegmentsInRect(
+                rawSegments,
+                segmentCount,
+                rectMinX,
+                rectMinY,
+                rectMaxX,
+                rectMaxY,
+                baseWidth,
+                colorRgb,
+                isInk,
+                isHighlighter,
+                quadMargin,
+                targetDirectByteBuffer
+            )
+            targetBuffer.position(0)
+            targetBuffer.limit(verts * FLOATS_PER_VERTEX)
+            return TessellatedMesh(targetBuffer, verts)
+        }
+
+        val graphiteToneId = if (isHighlighter) 5.5f else if (isInk) 3.5f else getGraphiteDensity(colorRgb)
+        val (r, g, b, baseAlpha) = resolveColor(tone, colorRgb, isInk = isInk, isHighlighter = isHighlighter)
+        val maxAniso = if (isHighlighter || isInk) 1.0f else 2.25f
+        val pad = when {
+            isHighlighter -> maxOf(baseWidth * 2.5f, 6.0f) + 1.0f
+            isInk -> (baseWidth * 0.5f) * (1.0f + quadMargin) + 1.5f
+            else -> maxOf(baseWidth * 0.5f, 0.8f) * maxAniso + 1.5f
+        }
+
+        targetBuffer.clear()
+        var segOff = 0
+        var emittedSegs = 0
+        for (i in 0 until segmentCount) {
+            val x0 = rawSegments[segOff]
+            val y0 = rawSegments[segOff + 1]
+            val x1 = rawSegments[segOff + 6]
+            val y1 = rawSegments[segOff + 7]
+            if (maxOf(x0, x1) + pad >= rectMinX && minOf(x0, x1) - pad <= rectMaxX &&
+                maxOf(y0, y1) + pad >= rectMinY && minOf(y0, y1) - pad <= rectMaxY
+            ) {
+                val p0 = StrokePoint(
+                    x = x0,
+                    y = y0,
+                    pressure = rawSegments[segOff + 2],
+                    timeMillis = 0L,
+                    tilt = rawSegments[segOff + 3],
+                    orientation = rawSegments[segOff + 4],
+                    speed = rawSegments[segOff + 5]
+                )
+                val p1 = StrokePoint(
+                    x = x1,
+                    y = y1,
+                    pressure = rawSegments[segOff + 8],
+                    timeMillis = 0L,
+                    tilt = rawSegments[segOff + 9],
+                    orientation = rawSegments[segOff + 10],
+                    speed = rawSegments[segOff + 11]
+                )
+                emitSegmentQuadBuffer(
+                    targetBuffer, p0, p1,
+                    rawSegments[segOff + 12], rawSegments[segOff + 13],
+                    rawSegments[segOff + 14], rawSegments[segOff + 15],
+                    baseWidth, r, g, b, baseAlpha, graphiteToneId, isInk, isHighlighter, quadMargin
+                )
+                emittedSegs++
+            }
+            segOff += LiveSegmentGenerator.FLOATS_PER_SEGMENT
+        }
+        val verts = emittedSegs * 6
+        targetBuffer.limit(verts * FLOATS_PER_VERTEX)
+        targetBuffer.position(0)
+        return TessellatedMesh(targetBuffer, verts)
     }
 
     /**

@@ -100,4 +100,61 @@ class StrokeTessellatorOptimizationTest {
         // First segment dwell in alpha (offset 13) should reflect slow corner > fast end
         assertTrue(mesh.data[13] > mesh.data[mesh.data.size - StrokeTessellator.FLOATS_PER_VERTEX + 13])
     }
+
+    @Test
+    fun testEphemeralTail_doesNotMutateConfirmedGeneratorState() {
+        val gen = LiveSegmentGenerator()
+        val confirmedBuf = FloatArray(16 * LiveSegmentGenerator.FLOATS_PER_SEGMENT)
+        val predBuf = FloatArray(4 * LiveSegmentGenerator.FLOATS_PER_SEGMENT)
+
+        gen.startRaw(StrokePoint(0f, 0f, 0.5f, 0L), confirmedBuf, 0)
+        val realSegCount = gen.addPointRaw(StrokePoint(20f, 0f, 0.5f, 10L), confirmedBuf, LiveSegmentGenerator.FLOATS_PER_SEGMENT)
+        assertEquals(1, realSegCount)
+
+        // Emit ephemeral predicted tail without mutating confirmed generator state
+        val predSegs = gen.emitEphemeralTail(listOf(StrokePoint(35f, 0f, 0.5f, 18L)), predBuf, 0)
+        assertEquals(1, predSegs)
+        // Predicted tip terminates with zero m1 trim for rounded cap
+        assertEquals(0f, predBuf[14], 1e-5f)
+        assertEquals(0f, predBuf[15], 1e-5f)
+
+        // Next real confirmed segment must still join directly from (20, 0), NOT from predicted (35, 0)
+        val nextConfirmed = FloatArray(LiveSegmentGenerator.FLOATS_PER_SEGMENT)
+        val nextCount = gen.addPointRaw(StrokePoint(22f, 12f, 0.5f, 20L), nextConfirmed, 0)
+        assertEquals(1, nextCount)
+        assertEquals(20f, nextConfirmed[0], 1e-4f)
+        assertEquals(0f, nextConfirmed[1], 1e-4f)
+        assertEquals(22f, nextConfirmed[6], 1e-4f)
+        assertEquals(12f, nextConfirmed[7], 1e-4f)
+    }
+
+    @Test
+    fun testTessellateRawSegmentsInRect_filtersByWorldBounds() {
+        val stride = LiveSegmentGenerator.FLOATS_PER_SEGMENT
+        val segs = FloatArray(2 * stride)
+        // Segment 0 inside target rect (10,10) -> (20,20)
+        segs[0] = 10f; segs[1] = 10f; segs[2] = 0.5f
+        segs[6] = 20f; segs[7] = 20f; segs[8] = 0.5f
+        // Segment 1 far outside target rect (500,500) -> (520,520)
+        segs[stride] = 500f; segs[stride + 1] = 500f; segs[stride + 2] = 0.5f
+        segs[stride + 6] = 520f; segs[stride + 7] = 520f; segs[stride + 8] = 0.5f
+
+        val direct = ByteBuffer.allocateDirect(2 * 6 * StrokeTessellator.STRIDE_BYTES)
+            .order(ByteOrder.nativeOrder())
+        val targetBuf = direct.asFloatBuffer()
+        val mesh = StrokeTessellator.tessellateRawSegmentsInRect(
+            rawSegments = segs,
+            segmentCount = 2,
+            rectMinX = 0f,
+            rectMinY = 0f,
+            rectMaxX = 35f,
+            rectMaxY = 35f,
+            tone = PencilTone.INK_BLACK,
+            baseWidth = 4f,
+            targetBuffer = targetBuf,
+            targetDirectByteBuffer = direct,
+            isInk = true
+        )
+        assertEquals(6, mesh.vertexCount)
+    }
 }

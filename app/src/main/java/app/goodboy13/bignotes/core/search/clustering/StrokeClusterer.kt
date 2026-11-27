@@ -1,5 +1,6 @@
 package app.goodboy13.bignotes.core.search.clustering
 
+import app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator
 import app.goodboy13.bignotes.core.model.Stroke
 import app.goodboy13.bignotes.core.search.model.StrokeCluster
 import kotlin.math.abs
@@ -29,73 +30,98 @@ object StrokeClusterer {
         }
 
         val n = candidateStrokes.size
-        val parent = IntArray(n) { it }
-
-        fun find(i: Int): Int {
-            var root = i
-            while (root != parent[root]) {
-                root = parent[root]
+        val nativeRoots = if (NativeStrokeTessellator.isAvailable && n >= 4) {
+            val minXArr = FloatArray(n)
+            val minYArr = FloatArray(n)
+            val maxXArr = FloatArray(n)
+            val maxYArr = FloatArray(n)
+            for (i in 0 until n) {
+                val s = candidateStrokes[i]
+                minXArr[i] = s.minX
+                minYArr[i] = s.minY
+                maxXArr[i] = s.maxX
+                maxYArr[i] = s.maxY
             }
-            var curr = i
-            while (curr != root) {
-                val next = parent[curr]
-                parent[curr] = root
-                curr = next
-            }
-            return root
-        }
-
-        fun union(i: Int, j: Int) {
-            val rootI = find(i)
-            val rootJ = find(j)
-            if (rootI != rootJ) {
-                parent[rootJ] = rootI
-            }
-        }
-
-        // Cache stroke bounds and metrics sorted by minY for O(N log N) sweep-line pruning
-        val metrics = candidateStrokes.map { stroke ->
-            val h = max(12f, stroke.maxY - stroke.minY)
-            val w = max(12f, stroke.maxX - stroke.minX)
-            val cy = (stroke.minY + stroke.maxY) * 0.5f
-            val cx = (stroke.minX + stroke.maxX) * 0.5f
-            StrokeMetric(stroke, cy, cx, h, w)
-        }.sortedBy { it.stroke.minY }
-
-        // Compare vertically overlapping strokes to link adjacent strokes on the same line
-        for (i in 0 until n) {
-            val a = metrics[i]
-            val aMaxYPlusTol = a.stroke.maxY + MAX_VERTICAL_GAP_TOLERANCE
-            for (j in i + 1 until n) {
-                val b = metrics[j]
-                // Sorted by minY: once b.minY exceeds a.maxY + tolerance, no subsequent stroke can overlap vertically
-                if (b.stroke.minY > aMaxYPlusTol) break
-
-                // Check vertical overlap or vertical center distance
-                val verticalOverlap = min(a.stroke.maxY, b.stroke.maxY) - max(a.stroke.minY, b.stroke.minY)
-                val verticalClose = verticalOverlap >= -MAX_VERTICAL_GAP_TOLERANCE
-                val centerDy = abs(a.cy - b.cy)
-                val maxAllowedCenterDy = max(max(a.h, b.h), MIN_STROKE_HEIGHT) * VERTICAL_CENTER_FACTOR
-
-                if (verticalClose && centerDy <= maxAllowedCenterDy) {
-                    // Check horizontal proximity
-                    val horizontalGap = max(
-                        0f,
-                        max(a.stroke.minX, b.stroke.minX) - min(a.stroke.maxX, b.stroke.maxX)
-                    )
-
-                    if (horizontalGap <= MAX_HORIZONTAL_GAP) {
-                        union(i, j)
-                    }
-                }
-            }
+            NativeStrokeTessellator.nativeClusterStrokeBounds(minXArr, minYArr, maxXArr, maxYArr, n)
+        } else {
+            null
         }
 
         // Group into components
         val groups = mutableMapOf<Int, MutableList<StrokeMetric>>()
-        for (i in 0 until n) {
-            val root = find(i)
-            groups.getOrPut(root) { mutableListOf() }.add(metrics[i])
+        if (nativeRoots != null && nativeRoots.size == n) {
+            for (i in 0 until n) {
+                val s = candidateStrokes[i]
+                val h = max(12f, s.maxY - s.minY)
+                val w = max(12f, s.maxX - s.minX)
+                groups.getOrPut(nativeRoots[i]) { mutableListOf() }.add(
+                    StrokeMetric(s, (s.minY + s.maxY) * 0.5f, (s.minX + s.maxX) * 0.5f, h, w)
+                )
+            }
+        } else {
+            val parent = IntArray(n) { it }
+
+            fun find(i: Int): Int {
+                var root = i
+                while (root != parent[root]) {
+                    root = parent[root]
+                }
+                var curr = i
+                while (curr != root) {
+                    val next = parent[curr]
+                    parent[curr] = root
+                    curr = next
+                }
+                return root
+            }
+
+            fun union(i: Int, j: Int) {
+                val rootI = find(i)
+                val rootJ = find(j)
+                if (rootI != rootJ) {
+                    parent[rootJ] = rootI
+                }
+            }
+
+            // Cache stroke bounds and metrics sorted by minY for O(N log N) sweep-line pruning
+            val metrics = candidateStrokes.map { stroke ->
+                val h = max(12f, stroke.maxY - stroke.minY)
+                val w = max(12f, stroke.maxX - stroke.minX)
+                val cy = (stroke.minY + stroke.maxY) * 0.5f
+                val cx = (stroke.minX + stroke.maxX) * 0.5f
+                StrokeMetric(stroke, cy, cx, h, w)
+            }.sortedBy { it.stroke.minY }
+
+            // Compare vertically overlapping strokes to link adjacent strokes on the same line
+            for (i in 0 until n) {
+                val a = metrics[i]
+                val aMaxYPlusTol = a.stroke.maxY + MAX_VERTICAL_GAP_TOLERANCE
+                for (j in i + 1 until n) {
+                    val b = metrics[j]
+                    if (b.stroke.minY > aMaxYPlusTol) break
+
+                    val verticalOverlap = min(a.stroke.maxY, b.stroke.maxY) - max(a.stroke.minY, b.stroke.minY)
+                    val verticalClose = verticalOverlap >= -MAX_VERTICAL_GAP_TOLERANCE
+                    val centerDy = abs(a.cy - b.cy)
+                    val maxAllowedCenterDy = max(max(a.h, b.h), MIN_STROKE_HEIGHT) * VERTICAL_CENTER_FACTOR
+
+                    if (verticalClose && centerDy <= maxAllowedCenterDy) {
+                        val horizontalGap = max(
+                            0f,
+                            max(a.stroke.minX, b.stroke.minX) - min(a.stroke.maxX, b.stroke.maxX)
+                        )
+
+                        if (horizontalGap <= MAX_HORIZONTAL_GAP) {
+                            union(i, j)
+                        }
+                    }
+                }
+            }
+
+            for (i in 0 until n) {
+                val root = find(i)
+                groups.getOrPut(root) { mutableListOf() }.add(metrics[i])
+            }
         }
 
         // Convert each group to a StrokeCluster

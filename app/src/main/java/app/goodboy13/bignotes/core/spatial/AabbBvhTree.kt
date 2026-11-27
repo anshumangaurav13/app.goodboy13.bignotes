@@ -1,6 +1,7 @@
 package app.goodboy13.bignotes.core.spatial
 
 import android.graphics.PointF
+import app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator
 import app.goodboy13.bignotes.core.model.Stroke
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -664,8 +665,49 @@ class AabbBvhTree(initialCapacity: Int = 512) {
             poly
         }
 
-        // Narrow phase: test stroke points inside polygon
+        // Narrow phase: test stroke points inside polygon (Rust native batch fast-path)
         val selected = ArrayList<Stroke>(candidates.size)
+        if (NativeStrokeTessellator.isAvailable && candidates.size >= 4) {
+            val polyXy = FloatArray(simplifiedPoly.size * 2)
+            for (i in simplifiedPoly.indices) {
+                polyXy[i * 2] = simplifiedPoly[i].x
+                polyXy[i * 2 + 1] = simplifiedPoly[i].y
+            }
+            val probes = FloatArray(candidates.size * 8)
+            for (i in candidates.indices) {
+                val pts = candidates[i].points
+                val base = i * 8
+                if (pts.isEmpty()) {
+                    probes[base] = Float.NaN
+                    continue
+                }
+                val midIdx = pts.size / 2
+                val first = pts[0]
+                val mid = pts[midIdx]
+                val last = pts.last()
+                probes[base] = (first.x + mid.x + last.x) / 3f
+                probes[base + 1] = (first.y + mid.y + last.y) / 3f
+                probes[base + 2] = first.x
+                probes[base + 3] = first.y
+                probes[base + 4] = last.x
+                probes[base + 5] = last.y
+                probes[base + 6] = mid.x
+                probes[base + 7] = mid.y
+            }
+            val hitIndices = NativeStrokeTessellator.nativeFilterStrokesInPolygon(
+                polyXy, simplifiedPoly.size, probes, candidates.size
+            )
+            if (hitIndices != null) {
+                for (hitIdx in hitIndices) {
+                    val stroke = candidates[hitIdx]
+                    if (stroke.points.isNotEmpty()) {
+                        selected.add(stroke)
+                    }
+                }
+                return selected
+            }
+        }
+
         for (i in candidates.indices) {
             val stroke = candidates[i]
             val pts = stroke.points
