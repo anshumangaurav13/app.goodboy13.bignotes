@@ -20,6 +20,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class FrontBufferPacket(
     val dabs: List<StrokePoint> = emptyList(),
@@ -151,8 +152,20 @@ class SketchCanvasRenderer(
     var fboRenderedWidth: Int = 0
     @Volatile
     var fboRenderedHeight: Int = 0
+    // Monotonic scene generation prevents UI-thread mutations from being overwritten by in-flight GL FBO renders.
+    private val sceneGeneration = AtomicLong(1L)
     @Volatile
-    var isFboDirty: Boolean = true
+    private var fboRenderedGeneration: Long = 0L
+
+    var isFboDirty: Boolean
+        get() = fboRenderedGeneration != sceneGeneration.get()
+        set(value) {
+            if (value) {
+                sceneGeneration.incrementAndGet()
+            } else {
+                fboRenderedGeneration = sceneGeneration.get()
+            }
+        }
 
     // Instantaneous gesture state for UI debounce
     @Volatile
@@ -851,10 +864,13 @@ class SketchCanvasRenderer(
         val sh = sy1 - sy0
         if (sw <= 0 || sh <= 0) return
 
+        // Refresh committedFbo BEFORE enabling GL_SCISSOR_TEST so FBO clears/draws cover full viewport
+        val fboReady = ensureCommittedFboReady(viewWidth, height = viewHeight, bufW = bufW, bufH = bufH, allowInteractiveWarp = false)
+
         GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
         GLES30.glScissor(sx0, sy0, sw, sh)
 
-        if (!blitOrRefreshCommittedFbo(viewWidth, viewHeight, bufW, bufH, screenProjectionMatrix, allowInteractiveWarp = false)) {
+        if (!fboReady || !blitCommittedFboOnly(screenProjectionMatrix)) {
             renderSceneBackground(viewWidth.toFloat(), viewHeight.toFloat(), frontBufferMvpMatrix, currentWorldToViewMatrix)
         }
 
@@ -973,32 +989,31 @@ class SketchCanvasRenderer(
         }
     }
 
-    /**
-     * Checks whether the cached overscan FBO accurately covers the current viewport and blits it
-     * in a single textured quad; otherwise refreshes committedFbo once and blits it.
-     * Returns false only if FBO resources or matrix inversion are unavailable.
-     */
-    private fun blitOrRefreshCommittedFbo(
+    private fun ensureCommittedFboReady(
         viewWidth: Int,
-        viewHeight: Int,
-        bufferWidth: Int,
-        bufferHeight: Int,
-        targetScreenProjection: FloatArray,
+        height: Int,
+        bufW: Int,
+        bufH: Int,
         allowInteractiveWarp: Boolean
     ): Boolean {
         val fbo = committedFbo ?: return false
-        val blit = blitShader ?: return false
-        if (fbo.fboId == 0 || fbo.width <= 0 || fbo.height <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+        if (fbo.fboId == 0 || fbo.width <= 0 || fbo.height <= 0 || viewWidth <= 0 || height <= 0) {
             return false
         }
-
-        if (!canBlitCommittedFbo(fbo, viewWidth, viewHeight, allowInteractiveWarp)) {
-            renderCommittedFbo(viewWidth, viewHeight)
-            GLES30.glViewport(0, 0, bufferWidth, bufferHeight)
+        if (!canBlitCommittedFbo(fbo, viewWidth, height, allowInteractiveWarp)) {
+            renderCommittedFbo(viewWidth, height)
+            GLES30.glViewport(0, 0, bufW, bufH)
             if (isFboDirty || !Matrix.invertM(invFboWorldToViewMatrix, 0, fboWorldToViewMatrix, 0)) {
                 return false
             }
         }
+        return true
+    }
+
+    private fun blitCommittedFboOnly(targetScreenProjection: FloatArray): Boolean {
+        val fbo = committedFbo ?: return false
+        val blit = blitShader ?: return false
+        if (fbo.fboId == 0 || fboRenderedWidth <= 0 || fboRenderedHeight <= 0) return false
 
         val offsetX = (fbo.width - fboRenderedWidth) * 0.5f
         val offsetY = (fbo.height - fboRenderedHeight) * 0.5f
@@ -1016,6 +1031,25 @@ class SketchCanvasRenderer(
             enableBlend = false
         )
         return true
+    }
+
+    /**
+     * Checks whether the cached overscan FBO accurately covers the current viewport and blits it
+     * in a single textured quad; otherwise refreshes committedFbo once and blits it.
+     * Returns false only if FBO resources, scene generation concurrency, or matrix inversion fail.
+     */
+    private fun blitOrRefreshCommittedFbo(
+        viewWidth: Int,
+        viewHeight: Int,
+        bufferWidth: Int,
+        bufferHeight: Int,
+        targetScreenProjection: FloatArray,
+        allowInteractiveWarp: Boolean
+    ): Boolean {
+        if (!ensureCommittedFboReady(viewWidth, viewHeight, bufferWidth, bufferHeight, allowInteractiveWarp)) {
+            return false
+        }
+        return blitCommittedFboOnly(targetScreenProjection)
     }
 
     private fun canBlitCommittedFbo(
@@ -1089,9 +1123,13 @@ class SketchCanvasRenderer(
         val fbo = committedFbo ?: return
         val shader = graphiteShader ?: return
 
+        // Capture generation BEFORE reading stroke stores so concurrent UI commits invalidate this render cleanly
+        val renderStartGen = sceneGeneration.get()
+
         val offsetX = (fbo.width - width) * 0.5f
         val offsetY = (fbo.height - height) * 0.5f
 
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         fbo.bind()
         fbo.clearColor(paperColor.r, paperColor.g, paperColor.b, paperColor.a)
 
@@ -1237,7 +1275,7 @@ class SketchCanvasRenderer(
         fboFlipped = isFlippedHorizontal
         fboRenderedWidth = width
         fboRenderedHeight = height
-        isFboDirty = false
+        fboRenderedGeneration = renderStartGen
     }
 
     // Pre-allocated direct buffer for 5x5 pixel sampling (100 bytes, allocated once)

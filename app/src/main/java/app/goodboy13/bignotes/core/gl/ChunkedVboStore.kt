@@ -13,8 +13,9 @@ import java.nio.FloatBuffer
  */
 enum class ChunkState {
     OPEN_APPENDING,
+    OPEN_UPLOADED,
     SEALED_DIRTY,
-    GPU_UPLOADED,
+    SEALED_UPLOADED,
     DISCARDED
 }
 
@@ -37,19 +38,35 @@ class VboChunk(
         get() = state == ChunkState.OPEN_APPENDING || state == ChunkState.SEALED_DIRTY
         set(value) {
             state = if (value) {
-                if (state == ChunkState.GPU_UPLOADED || state == ChunkState.SEALED_DIRTY) ChunkState.SEALED_DIRTY else ChunkState.OPEN_APPENDING
+                when (state) {
+                    ChunkState.SEALED_DIRTY, ChunkState.SEALED_UPLOADED -> ChunkState.SEALED_DIRTY
+                    ChunkState.DISCARDED -> ChunkState.DISCARDED
+                    else -> ChunkState.OPEN_APPENDING
+                }
             } else {
-                ChunkState.GPU_UPLOADED
+                when (state) {
+                    ChunkState.SEALED_DIRTY, ChunkState.SEALED_UPLOADED -> ChunkState.SEALED_UPLOADED
+                    ChunkState.DISCARDED -> ChunkState.DISCARDED
+                    else -> ChunkState.OPEN_UPLOADED
+                }
             }
         }
 
     var isSealed: Boolean
-        get() = state == ChunkState.SEALED_DIRTY || state == ChunkState.GPU_UPLOADED
+        get() = state == ChunkState.SEALED_DIRTY || state == ChunkState.SEALED_UPLOADED
         set(value) {
             state = if (value) {
-                if (state == ChunkState.GPU_UPLOADED) ChunkState.GPU_UPLOADED else ChunkState.SEALED_DIRTY
+                when (state) {
+                    ChunkState.OPEN_UPLOADED, ChunkState.SEALED_UPLOADED -> ChunkState.SEALED_UPLOADED
+                    ChunkState.DISCARDED -> ChunkState.DISCARDED
+                    else -> ChunkState.SEALED_DIRTY
+                }
             } else {
-                ChunkState.OPEN_APPENDING
+                when (state) {
+                    ChunkState.SEALED_UPLOADED, ChunkState.OPEN_UPLOADED -> ChunkState.OPEN_UPLOADED
+                    ChunkState.DISCARDED -> ChunkState.DISCARDED
+                    else -> ChunkState.OPEN_APPENDING
+                }
             }
         }
     fun containsStroke(id: String): Boolean = strokes.any { it.id == id }

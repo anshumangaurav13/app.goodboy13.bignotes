@@ -1806,13 +1806,19 @@ class SketchCanvasView @JvmOverloads constructor(
                         val histCount = predEvent.historySize
                         for (h in 0 until histCount) {
                             val (pwx, pwy) = screenToWorld(predEvent.getHistoricalX(predIdx, h), predEvent.getHistoricalY(predIdx, h))
+                            val predHistMs = predEvent.getHistoricalEventTime(h)
+                            val predHistNanos = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                predEvent.getHistoricalEventTimeNanos(h)
+                            } else {
+                                predHistMs * 1_000_000L
+                            }
                             predPoints.add(
                                 StrokePoint(
                                     x = pwx,
                                     y = pwy,
                                     pressure = finalEffPressure,
-                                    timeMillis = predEvent.getHistoricalEventTime(h),
-                                    timeNanos = getEventTimeNanos(predEvent, h),
+                                    timeMillis = predHistMs,
+                                    timeNanos = predHistNanos,
                                     tilt = curTilt,
                                     orientation = curOrient,
                                     speed = speedFactor
