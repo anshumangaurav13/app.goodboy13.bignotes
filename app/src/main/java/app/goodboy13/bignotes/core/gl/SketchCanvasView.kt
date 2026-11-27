@@ -421,13 +421,14 @@ class SketchCanvasView @JvmOverloads constructor(
                 val recognized = app.goodboy13.bignotes.core.geometry.ShapeRecognizer.recognize(activeStrokePoints)
                 if (recognized != null) {
                     cancelHoldToEraseTimer()
+                    hasPredictedTailInStroke = false
                     touchState = CanvasTouchState.HoldingQuickShape(recognized, activeStrokePoints)
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 
                     val lastPt = activeStrokePoints.lastOrNull()
                     val p = lastPt?.pressure ?: 0.5f
                     val t = lastPt?.timeMillis ?: System.currentTimeMillis()
-                    val densePoints = recognized.toStrokePoints(p, t)
+                    val densePoints = recognized.toStrokePoints(p, t, sourcePoints = activeStrokePoints)
                     frontBufferedRenderer?.renderFrontBufferedLayer(
                         FrontBufferPacket(dabs = densePoints, clearBeforeDraw = true)
                     )
@@ -1167,7 +1168,7 @@ class SketchCanvasView @JvmOverloads constructor(
                             val lastPoint = activeStrokePoints.lastOrNull()
                             val commitPressure = lastPoint?.pressure ?: effPressure
                             val time = lastPoint?.timeMillis ?: event.eventTime
-                            val snappedPoints = currentSnappedShape!!.toStrokePoints(commitPressure, time)
+                            val snappedPoints = currentSnappedShape!!.toStrokePoints(commitPressure, time, sourcePoints = activeStrokePoints)
                             activeStrokePoints.clear()
                             activeStrokePoints.addAll(snappedPoints)
                             finalizeCurrentStroke()
@@ -1662,15 +1663,16 @@ class SketchCanvasView @JvmOverloads constructor(
             return
         }
 
-        val holdingShape = (touchState as? CanvasTouchState.HoldingQuickShape)?.shape
+        val holdingShapeState = touchState as? CanvasTouchState.HoldingQuickShape
+        val holdingShape = holdingShapeState?.shape
         if (holdingShape != null) {
             val (curWx, curWy) = screenToWorld(curSx, curSy)
             val lastPoint = activeStrokePoints.lastOrNull()
             val p = lastPoint?.pressure ?: effPressure
             val t = event.eventTime
             val adjusted = holdingShape.adjustWithDrag(StrokePoint(curWx, curWy, p, t))
-            touchState = CanvasTouchState.HoldingQuickShape(adjusted, activeStrokePoints)
-            val densePoints = adjusted.toStrokePoints(p, t)
+            touchState = CanvasTouchState.HoldingQuickShape(adjusted, holdingShapeState.points)
+            val densePoints = adjusted.toStrokePoints(p, t, sourcePoints = holdingShapeState.points)
             frontBufferedRenderer?.renderFrontBufferedLayer(
                 FrontBufferPacket(dabs = densePoints, clearBeforeDraw = true)
             )

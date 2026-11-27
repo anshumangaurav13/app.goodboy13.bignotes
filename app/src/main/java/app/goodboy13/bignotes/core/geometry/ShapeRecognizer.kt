@@ -4,7 +4,11 @@ import app.goodboy13.bignotes.core.model.StrokePoint
 import kotlin.math.*
 
 sealed class RecognizedShape {
-    abstract fun toStrokePoints(basePressure: Float = 0.5f, timestamp: Long = System.currentTimeMillis()): List<StrokePoint>
+    abstract fun toStrokePoints(
+        basePressure: Float = 0.5f,
+        timestamp: Long = System.currentTimeMillis(),
+        sourcePoints: List<StrokePoint> = emptyList()
+    ): List<StrokePoint>
     abstract fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape
 
     data class Line(
@@ -14,19 +18,28 @@ sealed class RecognizedShape {
         val endY: Float,
         val isSnappedToAngle: Boolean = false
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
             val dx = endX - startX
             val dy = endY - startY
             val len = hypot(dx, dy)
-            if (len < 1e-3f) return listOf(StrokePoint(startX, startY, basePressure, timestamp))
+            if (len < 1e-3f) {
+                return applyStrokeDynamicsProfile(
+                    floatArrayOf(startX, startY), 1, sourcePoints, basePressure, timestamp
+                )
+            }
             val step = 3.0f
             val count = maxOf(2, (len / step).toInt())
-            val list = ArrayList<StrokePoint>(count + 1)
+            val coords = FloatArray((count + 1) * 2)
             for (i in 0..count) {
                 val t = i.toFloat() / count.toFloat()
-                list.add(StrokePoint(startX + dx * t, startY + dy * t, basePressure, timestamp + i * 5L))
+                coords[i * 2] = startX + dx * t
+                coords[i * 2 + 1] = startY + dy * t
             }
-            return list
+            return applyStrokeDynamicsProfile(coords, count + 1, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
@@ -43,41 +56,48 @@ sealed class RecognizedShape {
         val headLength: Float = 28f,
         val headAngleRad: Float = (Math.PI / 6.0).toFloat() // 30 degrees
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
             val dx = tipX - startX
             val dy = tipY - startY
             val len = hypot(dx, dy)
-            if (len < 1e-3f) return listOf(StrokePoint(startX, startY, basePressure, timestamp))
-            val list = ArrayList<StrokePoint>()
-            // Shaft from start to tip
+            if (len < 1e-3f) {
+                return applyStrokeDynamicsProfile(
+                    floatArrayOf(startX, startY), 1, sourcePoints, basePressure, timestamp
+                )
+            }
             val step = 3.0f
             val shaftCount = maxOf(2, (len / step).toInt())
-            var tOffset = timestamp
-            for (i in 0..shaftCount) {
-                val t = i.toFloat() / shaftCount.toFloat()
-                list.add(StrokePoint(startX + dx * t, startY + dy * t, basePressure, tOffset))
-                tOffset += 5L
-            }
-
-            // Arrowhead wings
             val shaftAngle = atan2(dy, dx)
             val effHeadLen = minOf(headLength, len * 0.35f).coerceAtLeast(10f)
+            val wingSteps = maxOf(2, (effHeadLen / step).toInt())
 
-            // Wing 1 (left)
+            val totalPts = (shaftCount + 1) + wingSteps * 3
+            val coords = FloatArray(totalPts * 2)
+            var outIdx = 0
+
+            for (i in 0..shaftCount) {
+                val t = i.toFloat() / shaftCount.toFloat()
+                coords[outIdx++] = startX + dx * t
+                coords[outIdx++] = startY + dy * t
+            }
+
+            // Wing 1 (left) + retrace back to tip
             val wing1Angle = shaftAngle + Math.PI.toFloat() - headAngleRad
             val w1X = tipX + effHeadLen * cos(wing1Angle)
             val w1Y = tipY + effHeadLen * sin(wing1Angle)
-            val wingSteps = maxOf(2, (effHeadLen / step).toInt())
             for (i in 1..wingSteps) {
                 val t = i.toFloat() / wingSteps.toFloat()
-                list.add(StrokePoint(tipX + (w1X - tipX) * t, tipY + (w1Y - tipY) * t, basePressure, tOffset))
-                tOffset += 5L
+                coords[outIdx++] = tipX + (w1X - tipX) * t
+                coords[outIdx++] = tipY + (w1Y - tipY) * t
             }
-            // Retrace back to tip
             for (i in 1..wingSteps) {
                 val t = i.toFloat() / wingSteps.toFloat()
-                list.add(StrokePoint(w1X + (tipX - w1X) * t, w1Y + (tipY - w1Y) * t, basePressure, tOffset))
-                tOffset += 5L
+                coords[outIdx++] = w1X + (tipX - w1X) * t
+                coords[outIdx++] = w1Y + (tipY - w1Y) * t
             }
 
             // Wing 2 (right)
@@ -86,10 +106,10 @@ sealed class RecognizedShape {
             val w2Y = tipY + effHeadLen * sin(wing2Angle)
             for (i in 1..wingSteps) {
                 val t = i.toFloat() / wingSteps.toFloat()
-                list.add(StrokePoint(tipX + (w2X - tipX) * t, tipY + (w2Y - tipY) * t, basePressure, tOffset))
-                tOffset += 5L
+                coords[outIdx++] = tipX + (w2X - tipX) * t
+                coords[outIdx++] = tipY + (w2Y - tipY) * t
             }
-            return list
+            return applyStrokeDynamicsProfile(coords, totalPts, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
@@ -101,22 +121,26 @@ sealed class RecognizedShape {
     data class Circle(
         val centerX: Float,
         val centerY: Float,
-        val radius: Float
+        val radius: Float,
+        val startAngleRadians: Float = 0f,
+        val isClockwise: Boolean = true
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
             val circumference = 2.0f * Math.PI.toFloat() * radius
             val step = 3.0f
             val count = maxOf(24, (circumference / step).toInt())
-            val list = ArrayList<StrokePoint>(count + 2)
-            var tOffset = timestamp
+            val dir = if (isClockwise) 1.0f else -1.0f
+            val coords = FloatArray((count + 1) * 2)
             for (i in 0..count) {
-                val theta = (2.0f * Math.PI.toFloat() * i) / count.toFloat()
-                val px = centerX + radius * cos(theta)
-                val py = centerY + radius * sin(theta)
-                list.add(StrokePoint(px, py, basePressure, tOffset))
-                tOffset += 5L
+                val theta = startAngleRadians + dir * (2.0f * Math.PI.toFloat() * i) / count.toFloat()
+                coords[i * 2] = centerX + radius * cos(theta)
+                coords[i * 2 + 1] = centerY + radius * sin(theta)
             }
-            return list
+            return applyStrokeDynamicsProfile(coords, count + 1, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
@@ -130,26 +154,30 @@ sealed class RecognizedShape {
         val centerY: Float,
         val radiusX: Float,
         val radiusY: Float,
-        val rotationRadians: Float = 0f
+        val rotationRadians: Float = 0f,
+        val startThetaRadians: Float = 0f,
+        val isClockwise: Boolean = true
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
             val approxPerimeter = Math.PI.toFloat() * (3.0f * (radiusX + radiusY) - sqrt((3.0f * radiusX + radiusY) * (radiusX + 3.0f * radiusY)))
             val step = 3.0f
             val count = maxOf(24, (approxPerimeter / step).toInt())
-            val list = ArrayList<StrokePoint>(count + 2)
             val cosRot = cos(rotationRadians)
             val sinRot = sin(rotationRadians)
-            var tOffset = timestamp
+            val dir = if (isClockwise) 1.0f else -1.0f
+            val coords = FloatArray((count + 1) * 2)
             for (i in 0..count) {
-                val theta = (2.0f * Math.PI.toFloat() * i) / count.toFloat()
+                val theta = startThetaRadians + dir * (2.0f * Math.PI.toFloat() * i) / count.toFloat()
                 val ux = radiusX * cos(theta)
                 val uy = radiusY * sin(theta)
-                val px = centerX + ux * cosRot - uy * sinRot
-                val py = centerY + ux * sinRot + uy * cosRot
-                list.add(StrokePoint(px, py, basePressure, tOffset))
-                tOffset += 5L
+                coords[i * 2] = centerX + ux * cosRot - uy * sinRot
+                coords[i * 2 + 1] = centerY + ux * sinRot + uy * cosRot
             }
-            return list
+            return applyStrokeDynamicsProfile(coords, count + 1, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
@@ -177,28 +205,47 @@ sealed class RecognizedShape {
         val initialDragAngle: Float? = null,
         val initialDragDist: Float? = null,
         val initialRotation: Float = rotationRadians,
-        val isClockwise: Boolean = true
+        val isClockwise: Boolean = true,
+        val startCornerIndex: Int = 0
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
-            val list = ArrayList<StrokePoint>()
-            var tOffset = timestamp
-            val corners = listOf(
-                Pair(p0X, p0Y), Pair(p1X, p1Y), Pair(p2X, p2Y), Pair(p3X, p3Y), Pair(p0X, p0Y)
-            )
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
+            val cornersX = floatArrayOf(p0X, p1X, p2X, p3X)
+            val cornersY = floatArrayOf(p0Y, p1Y, p2Y, p3Y)
+            val startIdx = ((startCornerIndex % 4) + 4) % 4
             val step = 3.0f
+            val totalSteps = IntArray(4)
+            var ptTotal = 1
             for (side in 0..3) {
-                val (x1, y1) = corners[side]
-                val (x2, y2) = corners[side + 1]
-                val len = hypot(x2 - x1, y2 - y1)
-                val steps = maxOf(1, (len / step).toInt())
+                val cA = (startIdx + side) % 4
+                val cB = (startIdx + side + 1) % 4
+                val len = hypot(cornersX[cB] - cornersX[cA], cornersY[cB] - cornersY[cA])
+                val s = maxOf(1, (len / step).toInt())
+                totalSteps[side] = s
+                ptTotal += s
+            }
+            val coords = FloatArray(ptTotal * 2)
+            var outIdx = 0
+            for (side in 0..3) {
+                val cA = (startIdx + side) % 4
+                val cB = (startIdx + side + 1) % 4
+                val x1 = cornersX[cA]
+                val y1 = cornersY[cA]
+                val x2 = cornersX[cB]
+                val y2 = cornersY[cB]
+                val steps = totalSteps[side]
                 for (i in 0 until steps) {
                     val t = i.toFloat() / steps.toFloat()
-                    list.add(StrokePoint(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, basePressure, tOffset))
-                    tOffset += 5L
+                    coords[outIdx++] = x1 + (x2 - x1) * t
+                    coords[outIdx++] = y1 + (y2 - y1) * t
                 }
             }
-            list.add(StrokePoint(p0X, p0Y, basePressure, tOffset))
-            return list
+            coords[outIdx++] = cornersX[startIdx]
+            coords[outIdx] = cornersY[startIdx]
+            return applyStrokeDynamicsProfile(coords, ptTotal, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
@@ -256,7 +303,8 @@ sealed class RecognizedShape {
                 initialDragAngle = baseAngle,
                 initialDragDist = baseDist,
                 initialRotation = baseRot,
-                isClockwise = isClockwise
+                isClockwise = isClockwise,
+                startCornerIndex = startCornerIndex
             )
         }
     }
@@ -266,32 +314,182 @@ sealed class RecognizedShape {
         val p1X: Float, val p1Y: Float,
         val p2X: Float, val p2Y: Float
     ) : RecognizedShape() {
-        override fun toStrokePoints(basePressure: Float, timestamp: Long): List<StrokePoint> {
-            val list = ArrayList<StrokePoint>()
-            var tOffset = timestamp
-            val corners = listOf(
-                Pair(p0X, p0Y), Pair(p1X, p1Y), Pair(p2X, p2Y), Pair(p0X, p0Y)
-            )
+        override fun toStrokePoints(
+            basePressure: Float,
+            timestamp: Long,
+            sourcePoints: List<StrokePoint>
+        ): List<StrokePoint> {
+            val cornersX = floatArrayOf(p0X, p1X, p2X)
+            val cornersY = floatArrayOf(p0Y, p1Y, p2Y)
             val step = 3.0f
+            val totalSteps = IntArray(3)
+            var ptTotal = 1
             for (side in 0..2) {
-                val (x1, y1) = corners[side]
-                val (x2, y2) = corners[side + 1]
-                val len = hypot(x2 - x1, y2 - y1)
-                val steps = maxOf(1, (len / step).toInt())
+                val next = (side + 1) % 3
+                val len = hypot(cornersX[next] - cornersX[side], cornersY[next] - cornersY[side])
+                val s = maxOf(1, (len / step).toInt())
+                totalSteps[side] = s
+                ptTotal += s
+            }
+            val coords = FloatArray(ptTotal * 2)
+            var outIdx = 0
+            for (side in 0..2) {
+                val next = (side + 1) % 3
+                val x1 = cornersX[side]
+                val y1 = cornersY[side]
+                val x2 = cornersX[next]
+                val y2 = cornersY[next]
+                val steps = totalSteps[side]
                 for (i in 0 until steps) {
                     val t = i.toFloat() / steps.toFloat()
-                    list.add(StrokePoint(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, basePressure, tOffset))
-                    tOffset += 5L
+                    coords[outIdx++] = x1 + (x2 - x1) * t
+                    coords[outIdx++] = y1 + (y2 - y1) * t
                 }
             }
-            list.add(StrokePoint(p0X, p0Y, basePressure, tOffset))
-            return list
+            coords[outIdx++] = p0X
+            coords[outIdx] = p0Y
+            return applyStrokeDynamicsProfile(coords, ptTotal, sourcePoints, basePressure, timestamp)
         }
 
         override fun adjustWithDrag(dragPoint: StrokePoint): RecognizedShape {
             return copy(p2X = dragPoint.x, p2Y = dragPoint.y)
         }
     }
+}
+
+/**
+ * Transfers the original stroke's spatial pressure/thickness, tilt, azimuth orientation,
+ * and velocity-dwell profile onto snapped geometric shape coordinates using O(M + K)
+ * cumulative arc-length resampling.
+ */
+internal fun applyStrokeDynamicsProfile(
+    coords: FloatArray,
+    pointCount: Int,
+    sourcePoints: List<StrokePoint>,
+    fallbackPressure: Float,
+    startTimestamp: Long
+): List<StrokePoint> {
+    if (pointCount <= 0) return emptyList()
+    val result = ArrayList<StrokePoint>(pointCount)
+
+    if (sourcePoints.size < 2) {
+        val single = sourcePoints.firstOrNull()
+        val p = single?.pressure ?: fallbackPressure
+        val tilt = single?.tilt ?: 0f
+        val orient = single?.orientation ?: 0f
+        val speed = single?.speed ?: 0f
+        var tMs = startTimestamp
+        for (i in 0 until pointCount) {
+            result.add(
+                StrokePoint(
+                    x = coords[i * 2],
+                    y = coords[i * 2 + 1],
+                    pressure = p,
+                    timeMillis = tMs,
+                    timeNanos = tMs * 1_000_000L,
+                    tilt = tilt,
+                    orientation = orient,
+                    speed = speed
+                )
+            )
+            tMs += 5L
+        }
+        return result
+    }
+
+    // Strip trailing stationary hold-to-snap dwell cluster (jittery samples piled within 2px at the tip)
+    // so pressure/speed changes while waiting for shape snap do not overwrite the drawn endpoint dynamics.
+    val rawLast = sourcePoints.last()
+    var dwellCount = 1
+    var trimScan = sourcePoints.size - 2
+    while (trimScan >= 1 && hypot(sourcePoints[trimScan].x - rawLast.x, sourcePoints[trimScan].y - rawLast.y) <= 2.0f) {
+        dwellCount++
+        trimScan--
+    }
+    val srcN = if (dwellCount >= 5) (trimScan + 2).coerceAtLeast(2) else sourcePoints.size
+
+    // 1. Cumulative normalized arc length along source freehand stroke
+    val srcU = FloatArray(srcN)
+    var srcTotalLen = 0f
+    for (i in 1 until srcN) {
+        val seg = hypot(sourcePoints[i].x - sourcePoints[i - 1].x, sourcePoints[i].y - sourcePoints[i - 1].y)
+        srcTotalLen += seg
+        srcU[i] = srcTotalLen
+    }
+    if (srcTotalLen > 1e-4f) {
+        val inv = 1.0f / srcTotalLen
+        for (i in 1 until srcN) {
+            srcU[i] *= inv
+        }
+    } else {
+        val invCount = 1.0f / maxOf(1, srcN - 1)
+        for (i in 1 until srcN) {
+            srcU[i] = i * invCount
+        }
+    }
+    srcU[srcN - 1] = 1.0f
+
+    // 2. Cumulative normalized arc length along snapped shape coordinates
+    val dstU = FloatArray(pointCount)
+    var dstTotalLen = 0f
+    for (i in 1 until pointCount) {
+        val seg = hypot(coords[i * 2] - coords[(i - 1) * 2], coords[i * 2 + 1] - coords[(i - 1) * 2 + 1])
+        dstTotalLen += seg
+        dstU[i] = dstTotalLen
+    }
+    if (dstTotalLen > 1e-4f) {
+        val inv = 1.0f / dstTotalLen
+        for (i in 1 until pointCount) {
+            dstU[i] *= inv
+        }
+    } else {
+        val invCount = 1.0f / maxOf(1, pointCount - 1)
+        for (i in 1 until pointCount) {
+            dstU[i] = i * invCount
+        }
+    }
+    dstU[pointCount - 1] = 1.0f
+
+    // 3. Linear O(M + K) monotonic walk interpolating dynamic attributes
+    var srcIdx = 0
+    var tMs = startTimestamp
+    val twoPi = (2.0 * Math.PI).toFloat()
+    val pi = Math.PI.toFloat()
+
+    for (i in 0 until pointCount) {
+        val u = dstU[i].coerceIn(0f, 1f)
+        while (srcIdx < srcN - 2 && srcU[srcIdx + 1] < u) {
+            srcIdx++
+        }
+        val a = sourcePoints[srcIdx]
+        val b = sourcePoints[minOf(srcIdx + 1, srcN - 1)]
+        val span = srcU[minOf(srcIdx + 1, srcN - 1)] - srcU[srcIdx]
+        val alpha = if (span > 1e-5f) ((u - srcU[srcIdx]) / span).coerceIn(0f, 1f) else 0f
+
+        val p = a.pressure + (b.pressure - a.pressure) * alpha
+        val tilt = a.tilt + (b.tilt - a.tilt) * alpha
+        val speed = a.speed + (b.speed - a.speed) * alpha
+
+        var dOrient = b.orientation - a.orientation
+        if (dOrient > pi) dOrient -= twoPi else if (dOrient < -pi) dOrient += twoPi
+        val orient = a.orientation + dOrient * alpha
+
+        result.add(
+            StrokePoint(
+                x = coords[i * 2],
+                y = coords[i * 2 + 1],
+                pressure = p.coerceIn(0.01f, 1.0f),
+                timeMillis = tMs,
+                timeNanos = tMs * 1_000_000L,
+                tilt = tilt,
+                orientation = orient,
+                speed = speed
+            )
+        )
+        tMs += 5L
+    }
+
+    return result
 }
 
 object ShapeRecognizer {
@@ -367,7 +565,9 @@ object ShapeRecognizer {
 
                 // Circle recognition (low radial variance)
                 if (cov <= 0.14f) {
-                    return RecognizedShape.Circle(cx, cy, meanR)
+                    val startAngle = atan2(pStart.y - cy, pStart.x - cx)
+                    val isCw = computeSignedLoopArea(points, cx, cy) >= 0f
+                    return RecognizedShape.Circle(cx, cy, meanR, startAngle, isCw)
                 }
 
                 // Ellipse recognition
@@ -460,7 +660,29 @@ object ShapeRecognizer {
         if (abs(deg) <= 8f || abs(abs(deg) - 180f) <= 8f) angleSnapped = 0f
         else if (abs(abs(deg) - 90f) <= 8f) angleSnapped = (Math.PI / 2.0).toFloat()
 
-        return RecognizedShape.Ellipse(cx, cy, a.toFloat(), b.toFloat(), angleSnapped)
+        val p0 = points.first()
+        val dx0 = p0.x - cx
+        val dy0 = p0.y - cy
+        val cosInv = cos(-angleSnapped)
+        val sinInv = sin(-angleSnapped)
+        val lx0 = dx0 * cosInv - dy0 * sinInv
+        val ly0 = dx0 * sinInv + dy0 * cosInv
+        val startTheta = atan2(ly0 / b.toFloat(), lx0 / a.toFloat())
+        val isCw = computeSignedLoopArea(points, cx, cy) >= 0f
+
+        return RecognizedShape.Ellipse(cx, cy, a.toFloat(), b.toFloat(), angleSnapped, startTheta, isCw)
+    }
+
+    private fun computeSignedLoopArea(points: List<StrokePoint>, cx: Float, cy: Float): Float {
+        var area = 0f
+        for (i in 0 until points.size - 1) {
+            val ax = points[i].x - cx
+            val ay = points[i].y - cy
+            val bx = points[i + 1].x - cx
+            val by = points[i + 1].y - cy
+            area += ax * by - ay * bx
+        }
+        return area
     }
 
     private fun checkPolygon(points: List<StrokePoint>, arcLength: Float): RecognizedShape? {
@@ -549,6 +771,20 @@ object ShapeRecognizer {
                     val p3X = cx - hw * uX + hh * vX
                     val p3Y = cy - hw * uY + hh * vY
 
+                    val cxArr = floatArrayOf(p0X, p1X, p2X, p3X)
+                    val cyArr = floatArrayOf(p0Y, p1Y, p2Y, p3Y)
+                    var bestCorner = 0
+                    var bestDistSq = Float.POSITIVE_INFINITY
+                    for (ci in 0..3) {
+                        val dx = v0.x - cxArr[ci]
+                        val dy = v0.y - cyArr[ci]
+                        val dSq = dx * dx + dy * dy
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq
+                            bestCorner = ci
+                        }
+                    }
+
                     return RecognizedShape.Rectangle(
                         p0X = p0X, p0Y = p0Y,
                         p1X = p1X, p1Y = p1Y,
@@ -560,7 +796,8 @@ object ShapeRecognizer {
                         baseHeight = h,
                         centerX = cx,
                         centerY = cy,
-                        isClockwise = isClockwise
+                        isClockwise = isClockwise,
+                        startCornerIndex = bestCorner
                     )
                 }
             }

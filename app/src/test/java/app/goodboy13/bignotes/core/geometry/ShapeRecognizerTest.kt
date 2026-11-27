@@ -3,6 +3,8 @@ package app.goodboy13.bignotes.core.geometry
 import app.goodboy13.bignotes.core.model.StrokePoint
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -219,6 +221,161 @@ class ShapeRecognizerTest {
         assertEquals(expectedAngle, drag2.rotationRadians, 0.05f)
         assertEquals(200f, drag2.centerX, 0.01f)
         assertEquals(200f, drag2.centerY, 0.01f)
+    }
+
+    @Test
+    fun testSnappedLine_preservesTaperedPressureTiltSpeedAndOrientationWraparound() {
+        val points = mutableListOf<StrokePoint>()
+        val n = 40
+        for (i in 0..n) {
+            val t = i / n.toFloat()
+            val x = 100f + 400f * t
+            val y = 200f + if (i in 1 until n && i % 2 == 0) 1f else 0f
+            // Low -> high -> low tapered pressure profile
+            val pressure = 0.15f + 0.80f * sin(t * PI).toFloat()
+            val tilt = 0.10f + 0.70f * t
+            val speed = 0.20f + 0.70f * t
+            // Smoothly cross the +PI / -PI wraparound seam (+3.0 -> PI -> -3.0)
+            val rawOrientation = 3.0f + 0.2831853f * t
+            val orientation = if (rawOrientation > PI.toFloat()) {
+                rawOrientation - (2.0 * PI).toFloat()
+            } else {
+                rawOrientation
+            }
+            points.add(
+                StrokePoint(
+                    x = x,
+                    y = y,
+                    pressure = pressure,
+                    timeMillis = 1000L + i * 10L,
+                    tilt = tilt,
+                    orientation = orientation,
+                    speed = speed
+                )
+            )
+        }
+
+        val shape = ShapeRecognizer.recognize(points)
+        assertTrue("Must recognize Line", shape is RecognizedShape.Line)
+        val snapped = shape!!.toStrokePoints(basePressure = 0.5f, timestamp = 5000L, sourcePoints = points)
+        assertTrue("Expected snapped points", snapped.size >= 3)
+
+        val first = snapped.first()
+        val mid = snapped[snapped.size / 2]
+        val last = snapped.last()
+
+        assertTrue("Start should stay light (${first.pressure})", first.pressure < 0.25f)
+        assertTrue("Midpoint should stay heavy (${mid.pressure})", mid.pressure > 0.85f)
+        assertTrue("End should stay light (${last.pressure})", last.pressure < 0.25f)
+
+        assertTrue("Tilt should preserve upward trend", last.tilt > first.tilt + 0.5f)
+        assertTrue("Speed should preserve upward trend", last.speed > first.speed + 0.5f)
+        assertTrue(
+            "Orientation should take shortest circular path near +-PI (${mid.orientation})",
+            abs(mid.orientation) > 2.8f
+        )
+
+        assertEquals(5000L, first.timeMillis)
+        for (i in 1 until snapped.size) {
+            assertTrue(snapped[i].timeMillis > snapped[i - 1].timeMillis)
+            assertTrue(snapped[i].timeNanos > snapped[i - 1].timeNanos)
+        }
+    }
+
+    @Test
+    fun testSnappedTriangle_preservesDynamicsAcrossPerimeter() {
+        val points = mutableListOf<StrokePoint>()
+        fun addSide(x1: Float, y1: Float, x2: Float, y2: Float, steps: Int, pStart: Float, pEnd: Float) {
+            for (i in 0 until steps) {
+                val t = i / steps.toFloat()
+                points.add(
+                    StrokePoint(
+                        x = x1 + (x2 - x1) * t,
+                        y = y1 + (y2 - y1) * t,
+                        pressure = pStart + (pEnd - pStart) * t,
+                        timeMillis = 1000L + points.size * 10L
+                    )
+                )
+            }
+        }
+        addSide(100f, 300f, 300f, 300f, 25, 0.90f, 0.85f)
+        addSide(300f, 300f, 200f, 120f, 25, 0.70f, 0.40f)
+        addSide(200f, 120f, 100f, 300f, 25, 0.30f, 0.20f)
+        points.add(StrokePoint(100f, 300f, 0.20f, 1000L + points.size * 10L))
+
+        val shape = ShapeRecognizer.recognize(points)
+        assertTrue("Must recognize Triangle", shape is RecognizedShape.Triangle)
+        val snapped = shape!!.toStrokePoints(basePressure = 0.5f, timestamp = 2000L, sourcePoints = points)
+
+        val firstThirdAvg = snapped.take(snapped.size / 3).map { it.pressure }.average()
+        val lastThirdAvg = snapped.takeLast(snapped.size / 3).map { it.pressure }.average()
+        assertTrue(
+            "First side pressure ($firstThirdAvg) should remain markedly thicker than final side ($lastThirdAvg)",
+            firstThirdAvg > lastThirdAvg + 0.35
+        )
+    }
+
+    @Test
+    fun testSnappedCircle_alignsStartAngleWindingAndPreservesDynamicsThroughDrag() {
+        val cx = 300f
+        val cy = 400f
+        val r = 80f
+        val points = mutableListOf<StrokePoint>()
+        val steps = 64
+        // Screen Y-down: decreasing theta traces CCW: top (-PI/2) -> left (-PI) -> bottom (-3PI/2) -> right (-2PI) -> top
+        for (i in 0..steps) {
+            val frac = i / steps.toFloat()
+            val theta = -PI / 2.0 - 2.0 * PI * frac
+            val noise = if (i % 4 == 0) 1.5f else -1.0f
+            val x = (cx + (r + noise) * cos(theta)).toFloat()
+            val y = (cy + (r + noise) * sin(theta)).toFloat()
+            val pressure = if (frac <= 0.5f) 0.90f else 0.20f
+            points.add(StrokePoint(x, y, pressure, 1000L + i * 10L))
+        }
+
+        val shape = ShapeRecognizer.recognize(points)
+        assertTrue("Must recognize Circle", shape is RecognizedShape.Circle)
+        val circle = shape as RecognizedShape.Circle
+        assertFalse("Circle should preserve CCW winding", circle.isClockwise)
+
+        fun assertLeftHeavyRightLight(snapped: List<StrokePoint>) {
+            val leftMean = snapped.filter { it.x < cx - 20f }.map { it.pressure }.average()
+            val rightMean = snapped.filter { it.x > cx + 20f }.map { it.pressure }.average()
+            assertTrue("Left side should stay thick ($leftMean)", leftMean > 0.75)
+            assertTrue("Right side should stay thin ($rightMean)", rightMean < 0.35)
+        }
+
+        assertLeftHeavyRightLight(circle.toStrokePoints(basePressure = 0.5f, timestamp = 3000L, sourcePoints = points))
+
+        val resized = circle
+            .adjustWithDrag(StrokePoint(cx, cy - r, 0.5f, 2000L))
+            .adjustWithDrag(StrokePoint(cx, cy - r * 1.5f, 0.5f, 2050L)) as RecognizedShape.Circle
+        assertLeftHeavyRightLight(resized.toStrokePoints(basePressure = 0.5f, timestamp = 3100L, sourcePoints = points))
+    }
+
+    @Test
+    fun testSnappedStroke_ignoresHoldDwellTailAndFallsBackWhenEmpty() {
+        val points = mutableListOf<StrokePoint>()
+        for (i in 0..30) {
+            val t = i / 30f
+            points.add(StrokePoint(100f + 300f * t, 100f, 0.20f + 0.70f * t, 1000L + i * 10L))
+        }
+        // Simulate 25 stationary hold-dwell points before snap trigger with decaying pressure
+        for (j in 1..25) {
+            val jitter = if (j % 2 == 0) 0.2f else -0.2f
+            points.add(StrokePoint(400f + jitter, 100f - jitter, 0.10f, 1310L + j * 16L))
+        }
+
+        val line = RecognizedShape.Line(100f, 100f, 400f, 100f, isSnappedToAngle = true)
+        val snapped = line.toStrokePoints(basePressure = 0.5f, timestamp = 4000L, sourcePoints = points)
+        assertTrue("Start should remain light (${snapped.first().pressure})", snapped.first().pressure < 0.30f)
+        assertTrue(
+            "Stationary hold-dwell tail must not drag end pressure down (${snapped.last().pressure})",
+            snapped.last().pressure > 0.75f
+        )
+
+        val fallback = line.toStrokePoints(basePressure = 0.42f, timestamp = 7000L)
+        assertTrue(fallback.all { abs(it.pressure - 0.42f) < 1e-5f })
     }
 }
 
