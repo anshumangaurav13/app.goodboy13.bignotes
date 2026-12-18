@@ -1584,7 +1584,7 @@ class SketchCanvasRenderer(
         } else {
             pageSeparatorRenderer.resetGlHandles()
             gridRenderer.resetGlHandles()
-            imageQuadRenderer.resetGlHandles()
+            imageQuadRenderer.releaseWithoutGl()
             highlighterStore.resetGlHandles()
             pencilStore.resetGlHandles()
             penStore.resetGlHandles()

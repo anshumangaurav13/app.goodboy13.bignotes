@@ -195,7 +195,10 @@ impl NativeBvh {
         self.nodes[lidx].max_y = max_y;
         self.nodes[lidx].height = 0;
 
-        self.insert_leaf(leaf);
+        if !self.insert_leaf(leaf) {
+            self.free_node(leaf);
+            return;
+        }
         self.slot_to_leaf[sid] = leaf;
     }
 
@@ -216,11 +219,11 @@ impl NativeBvh {
         self.free_node(leaf);
     }
 
-    fn insert_leaf(&mut self, leaf: i32) {
+    fn insert_leaf(&mut self, leaf: i32) -> bool {
         if self.root_index == -1 {
             self.root_index = leaf;
             self.nodes[leaf as usize].parent = -1;
-            return;
+            return true;
         }
 
         let leaf_min_x = self.nodes[leaf as usize].min_x;
@@ -271,10 +274,7 @@ impl NativeBvh {
         let old_parent = self.nodes[sibling as usize].parent;
         let new_parent = match self.allocate_node() {
             Some(id) => id,
-            None => {
-                self.free_node(leaf);
-                return;
-            }
+            None => return false,
         };
         let leaf_node = self.nodes[leaf as usize];
         let sib_node = self.nodes[sibling as usize];
@@ -311,6 +311,7 @@ impl NativeBvh {
             cn.set_union(&ln, &rn);
             current = cn.parent;
         }
+        true
     }
 
     fn remove_leaf(&mut self, leaf: i32) {

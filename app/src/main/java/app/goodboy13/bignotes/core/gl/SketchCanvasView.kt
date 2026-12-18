@@ -1005,7 +1005,8 @@ class SketchCanvasView @JvmOverloads constructor(
             }
         }
         val isEraserTool = activeTool == ActiveTool.PRECISION_ERASER || activeTool == ActiveTool.WHOLE_STROKE_ERASER
-        if (!strictStylusMode && stylusPointerIndex == -1 && event.pointerCount == 1) {
+        val isFingerNavInProgress = touchState is CanvasTouchState.FingerNavigation
+        if (!strictStylusMode && stylusPointerIndex == -1 && event.pointerCount == 1 && !isFingerNavInProgress) {
             // When strict stylus mode is disabled, permit single finger drawing/erasing
             stylusPointerIndex = 0
         }
@@ -1016,6 +1017,9 @@ class SketchCanvasView @JvmOverloads constructor(
             stopFling()
             renderer.isInteractiveGesture = false
             if (touchState is CanvasTouchState.FingerNavigation) {
+                velocityTracker?.recycle()
+                velocityTracker = null
+                onScrollActiveChanged?.invoke(false)
                 touchState = CanvasTouchState.Idle
                 requestInteractiveRedraw()
             }
@@ -1397,7 +1401,23 @@ class SketchCanvasView @JvmOverloads constructor(
                 }
 
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (touchState is CanvasTouchState.SelectionDragging) {
+                    val prevState = touchState
+                    if (prevState is CanvasTouchState.Erasing) {
+                        cancelHoldToEraseTimer()
+                        cancelShapeSnapTimer()
+                        strokeStabilizer.reset()
+                        finalizeEraserSession(prevState.mode)
+                    } else if (prevState is CanvasTouchState.Inking || activeStrokePoints.isNotEmpty()) {
+                        hasPredictedTailInStroke = false
+                        cancelHoldToEraseTimer()
+                        cancelShapeSnapTimer()
+                        strokeStabilizer.reset()
+                        finalizeCurrentStroke()
+                        frontBufferedRenderer?.renderFrontBufferedLayer(
+                            FrontBufferPacket(clearBeforeDraw = true)
+                        )
+                        frontBufferedRenderer?.commit()
+                    } else if (prevState is CanvasTouchState.SelectionDragging) {
                         touchState = CanvasTouchState.Idle
                         renderer.updateSelectionDragDelta(0f, 0f)
                         totalDragDx = 0f
@@ -1594,14 +1614,17 @@ class SketchCanvasView @JvmOverloads constructor(
                     val isSingleTap = finalFingers == 1 && totalMovementDistance < 14f && duration < 350L
                     if (isMultiTap && finalFingers == 2) {
                         renderer.isInteractiveGesture = false
+                        onScrollActiveChanged?.invoke(false)
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         undo()
                     } else if (isMultiTap && finalFingers == 3) {
                         renderer.isInteractiveGesture = false
+                        onScrollActiveChanged?.invoke(false)
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         redo()
                     } else if (isSingleTap) {
                         renderer.isInteractiveGesture = false
+                        onScrollActiveChanged?.invoke(false)
                         val (wx, wy) = screenToWorld(event.x, event.y)
                         val hitImage = renderer.images.asReversed().find { it.containsPoint(wx, wy) }
                         onImageTapped?.invoke(hitImage)

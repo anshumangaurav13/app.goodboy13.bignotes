@@ -36,12 +36,25 @@ class ImageQuadRenderer {
     private val failedFiles: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
     private var vertexBuffer: FloatBuffer? = null
 
+    private val executorLock = Any()
+
     @Volatile
     private var isReleased = false
 
-    private val decodeExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "BigNotes-ImgDecode").apply { isDaemon = true }
-    }
+    private var decodeExecutor: java.util.concurrent.ExecutorService? = newDecodeExecutor()
+
+    private fun newDecodeExecutor(): java.util.concurrent.ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "BigNotes-ImgDecode").apply { isDaemon = true }
+        }
+
+    private fun ensureDecodeExecutor(): java.util.concurrent.ExecutorService? =
+        synchronized(executorLock) {
+            if (isReleased) return null
+            val existing = decodeExecutor
+            if (existing != null && !existing.isShutdown) existing
+            else newDecodeExecutor().also { decodeExecutor = it }
+        }
 
     companion object {
         private const val MAX_CACHED_TEXTURES = 32
@@ -105,7 +118,13 @@ void main() {
 
     fun initGl() {
         if (isInitialized) return
-        isReleased = false
+        synchronized(executorLock) {
+            isReleased = false
+            val existing = decodeExecutor
+            if (existing == null || existing.isShutdown) {
+                decodeExecutor = newDecodeExecutor()
+            }
+        }
         val maxTex = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
         maxTextureSize = if (maxTex[0] > 0) maxTex[0] else 2048
@@ -232,20 +251,32 @@ void main() {
         }
 
         if (isReleased || !pendingDecodes.add(fileName)) return 0
+        val executor = ensureDecodeExecutor() ?: run {
+            pendingDecodes.remove(fileName)
+            return 0
+        }
         val appFile = file
         try {
-            decodeExecutor.execute {
+            executor.execute {
                 try {
                     if (isReleased) return@execute
                     val bmp = decodeDownsampledBitmap(appFile, targetMaxDim)
                     if (bmp == null) {
                         failedFiles.add(fileName)
-                    } else if (isReleased) {
-                        bmp.recycle()
                     } else {
-                        val prev = decodedBitmaps.put(fileName, bmp)
-                        if (prev != null && !prev.isRecycled) prev.recycle()
-                        onTextureReady?.invoke()
+                        var accepted = false
+                        synchronized(executorLock) {
+                            if (!isReleased) {
+                                val prev = decodedBitmaps.put(fileName, bmp)
+                                if (prev != null && !prev.isRecycled) prev.recycle()
+                                accepted = true
+                            }
+                        }
+                        if (accepted) {
+                            onTextureReady?.invoke()
+                        } else {
+                            bmp.recycle()
+                        }
                     }
                 } finally {
                     pendingDecodes.remove(fileName)
@@ -345,23 +376,48 @@ void main() {
     }
 
     fun cleanup() {
-        isReleased = true
+        val executorToStop: java.util.concurrent.ExecutorService?
+        synchronized(executorLock) {
+            isReleased = true
+            executorToStop = decodeExecutor
+            decodeExecutor = null
+            for (bmp in decodedBitmaps.values) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            decodedBitmaps.clear()
+        }
         releaseTextures()
         if (program != 0) {
             GLES30.glDeleteProgram(program)
             program = 0
         }
-        for (bmp in decodedBitmaps.values) {
-            if (!bmp.isRecycled) bmp.recycle()
-        }
-        decodedBitmaps.clear()
         pendingDecodes.clear()
         failedFiles.clear()
         vertexBuffer = null
         uMvpMatrixLoc = -1
         uTextureLoc = -1
         isInitialized = false
-        decodeExecutor.shutdownNow()
+        executorToStop?.shutdownNow()
+    }
+
+    /**
+     * Releases CPU-side bitmaps and stops the background decode executor without issuing GL calls.
+     * Safe to invoke when no EGL context is current (e.g. failed init or off-context teardown).
+     */
+    fun releaseWithoutGl() {
+        val executorToStop: java.util.concurrent.ExecutorService?
+        synchronized(executorLock) {
+            isReleased = true
+            executorToStop = decodeExecutor
+            decodeExecutor = null
+            for (bmp in decodedBitmaps.values) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            decodedBitmaps.clear()
+        }
+        pendingDecodes.clear()
+        resetGlHandles()
+        executorToStop?.shutdownNow()
     }
 
     fun resetGlHandles() {

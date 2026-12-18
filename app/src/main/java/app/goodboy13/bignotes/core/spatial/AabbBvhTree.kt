@@ -86,13 +86,23 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
         }
     }
 
+    @Volatile
+    private var closed = false
+
     @Synchronized
     override fun close() {
+        closed = true
         val handle = nativeHandle
         if (handle != 0L) {
             nativeHandle = 0L
             NativeStrokeTessellator.nativeBvhDestroy(handle)
         }
+        strokeIdToSlot.clear()
+        slotStrokes.clear()
+        freeSlots.clear()
+        strokeMap.clear()
+        rootIndex = -1
+        nodeCount = 0
     }
 
     @Suppress("removal")
@@ -168,6 +178,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
 
     @Synchronized
     fun clear() {
+        if (closed) return
         if (nativeHandle != 0L) {
             strokeIdToSlot.clear()
             slotStrokes.clear()
@@ -190,10 +201,14 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
     }
 
     @Synchronized
-    fun size(): Int = if (nativeHandle != 0L) strokeIdToSlot.size else strokeMap.size
+    fun size(): Int {
+        if (closed) return 0
+        return if (nativeHandle != 0L) strokeIdToSlot.size else strokeMap.size
+    }
 
     @Synchronized
     fun get(strokeId: String): Stroke? {
+        if (closed) return null
         if (nativeHandle != 0L) {
             val slot = strokeIdToSlot[strokeId] ?: return null
             return slotStrokes.getOrNull(slot)
@@ -204,14 +219,10 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
 
     @Synchronized
     fun insert(stroke: Stroke) {
+        if (closed) return
         if (nativeHandle != 0L) {
             if (strokeIdToSlot.containsKey(stroke.id)) {
                 remove(stroke.id)
-            }
-            val slot = if (freeSlots.isNotEmpty()) {
-                freeSlots.removeAt(freeSlots.lastIndex)
-            } else {
-                slotStrokes.size
             }
             val pad = if (stroke.baseWidth.isFinite() && stroke.baseWidth > 0f) stroke.baseWidth * 0.5f else 0f
             val bMinX = stroke.minX - pad
@@ -219,6 +230,14 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
             val bMaxX = stroke.maxX + pad
             val bMaxY = stroke.maxY + pad
             if (!bMinX.isFinite() || !bMinY.isFinite() || !bMaxX.isFinite() || !bMaxY.isFinite() || bMinX > bMaxX || bMinY > bMaxY) {
+                return
+            }
+            val slot = if (freeSlots.isNotEmpty()) {
+                freeSlots.removeAt(freeSlots.lastIndex)
+            } else {
+                slotStrokes.size
+            }
+            if (slot > MAX_NATIVE_SLOT_ID) {
                 return
             }
             if (slot == slotStrokes.size) {
@@ -269,6 +288,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
 
     @Synchronized
     fun remove(strokeId: String) {
+        if (closed) return
         if (nativeHandle != 0L) {
             val slot = strokeIdToSlot.remove(strokeId) ?: return
             if (slot in slotStrokes.indices) {
@@ -548,6 +568,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
      */
     @Synchronized
     fun rebuild(strokes: Collection<Stroke>) {
+        if (closed) return
         clear()
         if (strokes.isEmpty()) return
 
@@ -714,6 +735,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
      */
     @Synchronized
     fun queryCircle(cx: Float, cy: Float, radius: Float): List<Stroke> {
+        if (closed) return emptyList()
         if (nativeHandle != 0L) {
             return mapNativeSlots(
                 NativeStrokeTessellator.nativeBvhQueryCircle(nativeHandle, cx, cy, radius)
@@ -766,6 +788,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
      */
     @Synchronized
     fun queryRect(minX: Float, minY: Float, maxX: Float, maxY: Float): List<Stroke> {
+        if (closed) return emptyList()
         if (nativeHandle != 0L) {
             return mapNativeSlots(
                 NativeStrokeTessellator.nativeBvhQueryRect(nativeHandle, minX, minY, maxX, maxY)
@@ -805,6 +828,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
      */
     @Synchronized
     fun queryPolygon(poly: List<PointF>): List<Stroke> {
+        if (closed) return emptyList()
         if (nativeHandle != 0L) {
             if (poly.size < 3 || strokeIdToSlot.isEmpty()) return emptyList()
             val polyXy = FloatArray(poly.size * 2)
@@ -921,6 +945,8 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
     }
 
     companion object {
+        private const val MAX_NATIVE_SLOT_ID = 1_000_000
+
         fun isPointInPolygon(px: Float, py: Float, poly: List<PointF>): Boolean {
             var inside = false
             var j = poly.size - 1
