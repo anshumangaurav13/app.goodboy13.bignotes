@@ -23,7 +23,8 @@ class CachedStrokeMesh(
 /**
  * Generates equidistant dabs along stroke arc-length.
  */
-class DabGenerator(private val stepDistance: Float) {
+class DabGenerator(rawStepDistance: Float) {
+    private val stepDistance: Float = if (rawStepDistance.isFinite() && rawStepDistance >= 1e-4f) rawStepDistance else 1.0f
     private var lastX = 0f
     private var lastY = 0f
     private var lastPressure = 0f
@@ -56,25 +57,29 @@ class DabGenerator(private val stepDistance: Float) {
 
     fun addPoint(x: Float, y: Float, pressure: Float): List<StrokePoint> {
         if (!hasStarted) return start(x, y, pressure)
+        if (!x.isFinite() || !y.isFinite()) return emptyList()
 
         val dx = x - lastX
         val dy = y - lastY
         val segDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (segDist < 1e-4f) return emptyList()
+        if (!segDist.isFinite() || segDist < 1e-4f) return emptyList()
 
         val dabs = ArrayList<StrokePoint>()
-        var curDist = distToNextDab
+        var curDist = if (distToNextDab.isFinite() && distToNextDab >= 0f) distToNextDab else stepDistance
+        val maxDabs = 4096
 
-        while (curDist <= segDist) {
+        while (curDist <= segDist && dabs.size < maxDabs) {
             val t = curDist / segDist
             val dabX = lastX + dx * t
             val dabY = lastY + dy * t
             val dabP = lastPressure + (pressure - lastPressure) * t
             dabs.add(StrokePoint(dabX, dabY, dabP, 0L))
-            curDist += stepDistance
+            val nextDist = curDist + stepDistance
+            if (nextDist <= curDist) break
+            curDist = nextDist
         }
 
-        distToNextDab = curDist - segDist
+        distToNextDab = if (dabs.size >= maxDabs) stepDistance else maxOf(0f, curDist - segDist)
         lastX = x
         lastY = y
         lastPressure = pressure
@@ -83,14 +88,15 @@ class DabGenerator(private val stepDistance: Float) {
 
     fun addPointRaw(x: Float, y: Float, pressure: Float, out: FloatArray, startOffset: Int = 0): Int {
         if (!hasStarted) return startRaw(x, y, pressure, out, startOffset)
+        if (!x.isFinite() || !y.isFinite()) return 0
 
         val dx = x - lastX
         val dy = y - lastY
         val segDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (segDist < 1e-4f) return 0
+        if (!segDist.isFinite() || segDist < 1e-4f) return 0
 
         val invSeg = 1.0f / segDist
-        var curDist = distToNextDab
+        var curDist = if (distToNextDab.isFinite() && distToNextDab >= 0f) distToNextDab else stepDistance
         var offset = startOffset
         var addedCount = 0
 
@@ -105,10 +111,12 @@ class DabGenerator(private val stepDistance: Float) {
             out[offset + 2] = dabP
             offset += 3
             addedCount++
-            curDist += stepDistance
+            val nextDist = curDist + stepDistance
+            if (nextDist <= curDist) break
+            curDist = nextDist
         }
 
-        distToNextDab = curDist - segDist
+        distToNextDab = maxOf(0f, curDist - segDist)
         lastX = x
         lastY = y
         lastPressure = pressure
@@ -777,9 +785,11 @@ object StrokeTessellator {
         }
 
         targetBuffer.clear()
+        val maxOutSegs = targetBuffer.capacity() / (6 * FLOATS_PER_VERTEX)
         var segOff = 0
         var emittedSegs = 0
         for (i in 0 until segmentCount) {
+            if (emittedSegs >= maxOutSegs) break
             val x0 = rawSegments[segOff]
             val y0 = rawSegments[segOff + 1]
             val x1 = rawSegments[segOff + 6]

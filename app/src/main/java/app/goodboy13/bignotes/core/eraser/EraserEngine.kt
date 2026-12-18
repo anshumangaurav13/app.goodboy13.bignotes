@@ -12,6 +12,9 @@ object EraserEngine {
      * Calculates squared distance from point (px, py) to line segment (x1, y1)-(x2, y2).
      */
     fun distSqPointToSegment(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        if (!px.isFinite() || !py.isFinite() || !x1.isFinite() || !y1.isFinite() || !x2.isFinite() || !y2.isFinite()) {
+            return Float.POSITIVE_INFINITY
+        }
         val dx = x2 - x1
         val dy = y2 - y1
         val lenSq = dx * dx + dy * dy
@@ -95,6 +98,9 @@ object EraserEngine {
     fun clipStrokeByCircle(stroke: Stroke, cx: Float, cy: Float, radius: Float): List<Stroke> {
         val pts = stroke.points
         if (pts.isEmpty()) return emptyList()
+        if (!cx.isFinite() || !cy.isFinite() || !radius.isFinite() || radius <= 0.0f) {
+            return listOf(stroke)
+        }
 
         if (NativeStrokeTessellator.isAvailable && pts.size >= 4) {
             val baseTimeMs = pts[0].timeMillis
@@ -110,48 +116,27 @@ object EraserEngine {
                 packed[idx++] = p.orientation
                 packed[idx++] = p.speed
             }
+            // 3-way JNI contract: null = JNI/input error (fallback to Kotlin), empty = no hit, [subCount, ...] = clipped
             val res = NativeStrokeTessellator.nativeClipStrokeByCircle(packed, pts.size, cx, cy, radius)
-                ?: return listOf(stroke)
-            if (res.isEmpty()) return emptyList()
-            val subCount = res[0].toInt()
-            val out = ArrayList<Stroke>(subCount)
-            var pos = 1
-            for (s in 0 until subCount) {
-                val len = res[pos++].toInt()
-                val subPts = ArrayList<StrokePoint>(len)
-                for (k in 0 until len) {
-                    val x = res[pos++]
-                    val y = res[pos++]
-                    val pressure = res[pos++]
-                    val dtMs = res[pos++].toLong()
-                    val tilt = res[pos++]
-                    val orientation = res[pos++]
-                    val speed = res[pos++]
-                    val tm = baseTimeMs + dtMs
-                    subPts.add(
-                        StrokePoint(
-                            x = x,
-                            y = y,
-                            pressure = pressure,
-                            timeMillis = tm,
-                            timeNanos = tm * 1_000_000L,
-                            tilt = tilt,
-                            orientation = orientation,
-                            speed = speed
-                        )
-                    )
-                }
-                out.add(stroke.copy(id = UUID.randomUUID().toString(), points = subPts))
+            if (res == null) {
+                android.util.Log.w("EraserEngine", "nativeClipStrokeByCircle returned null (JNI error); falling back to Kotlin")
+            } else if (res.isEmpty()) {
+                return listOf(stroke)
+            } else {
+                val parsed = decodeNativeClipResult(stroke, baseTimeMs, res)
+                if (parsed != null) return parsed
+                android.util.Log.w("EraserEngine", "nativeClipStrokeByCircle returned malformed buffer; falling back to Kotlin")
             }
-            return out
         }
 
         val radSq = radius * radius
+        if (!radSq.isFinite()) return listOf(stroke)
 
         if (pts.size == 1) {
             val dx = pts[0].x - cx
             val dy = pts[0].y - cy
-            return if ((dx * dx + dy * dy) <= radSq) emptyList() else listOf(stroke)
+            val d2 = dx * dx + dy * dy
+            return if (d2.isFinite() && d2 <= radSq) emptyList() else listOf(stroke)
         }
 
         var hasIntersected = false
@@ -162,7 +147,8 @@ object EraserEngine {
         val firstPt = pts[0]
         val firstDx = firstPt.x - cx
         val firstDy = firstPt.y - cy
-        if ((firstDx * firstDx + firstDy * firstDy) > radSq) {
+        val firstD2 = firstDx * firstDx + firstDy * firstDy
+        if (!firstD2.isFinite() || firstD2 > radSq) {
             currentCluster.add(firstPt)
         } else {
             hasIntersected = true
@@ -172,17 +158,30 @@ object EraserEngine {
             val p1 = pts[i]
             val p2 = pts[i + 1]
 
+            if (!p1.x.isFinite() || !p1.y.isFinite() || !p2.x.isFinite() || !p2.y.isFinite()) {
+                if (p2.x.isFinite() && p2.y.isFinite()) {
+                    val fx = p2.x - cx
+                    val fy = p2.y - cy
+                    if ((fx * fx + fy * fy) > radSq) {
+                        addPointDeduplicated(currentCluster, p2)
+                    }
+                }
+                continue
+            }
+
             val dx = p2.x - p1.x
             val dy = p2.y - p1.y
             val a = dx * dx + dy * dy
 
             val f1x = p1.x - cx
             val f1y = p1.y - cy
-            val p1Inside = (f1x * f1x + f1y * f1y) <= radSq
+            val p1DistSq = f1x * f1x + f1y * f1y
+            val p1Inside = p1DistSq <= radSq
 
             val f2x = p2.x - cx
             val f2y = p2.y - cy
-            val p2Inside = (f2x * f2x + f2y * f2y) <= radSq
+            val p2DistSq = f2x * f2x + f2y * f2y
+            val p2Inside = p2DistSq <= radSq
 
             if (p1Inside || p2Inside) {
                 hasIntersected = true
@@ -197,31 +196,48 @@ object EraserEngine {
             }
 
             val b = 2.0f * (f1x * dx + f1y * dy)
-            val c = (f1x * f1x + f1y * f1y) - radSq
+            val c = p1DistSq - radSq
             val discriminant = b * b - 4.0f * a * c
 
-            if (discriminant < 0.0f) {
-                // No geometric intersection with infinite line
+            if (!discriminant.isFinite() || discriminant < 0.0f) {
                 if (!p1Inside && !p2Inside) {
                     addPointDeduplicated(currentCluster, p2)
+                } else if (p1Inside && !p2Inside) {
+                    addPointDeduplicated(currentCluster, p1)
+                    addPointDeduplicated(currentCluster, p2)
+                } else if (!p1Inside && p2Inside && currentCluster.isNotEmpty()) {
+                    subStrokes.add(
+                        stroke.copy(
+                            id = UUID.randomUUID().toString(),
+                            points = currentCluster.toList()
+                        )
+                    )
+                    currentCluster = mutableListOf()
                 }
             } else {
                 val sqrtDisc = sqrt(discriminant)
                 val t1 = (-b - sqrtDisc) / (2.0f * a)
                 val t2 = (-b + sqrtDisc) / (2.0f * a)
 
-                // The interval (t1, t2) is inside the circle
-                // We determine whether the segment [0, 1] intersects the circle
-                if (t2 <= 0.0f || t1 >= 1.0f) {
-                    // Intersection is outside the segment
+                if (!t1.isFinite() || !t2.isFinite() || t2 < 0.0f || t1 > 1.0f) {
                     if (!p1Inside && !p2Inside) {
                         addPointDeduplicated(currentCluster, p2)
+                    } else if (p1Inside && !p2Inside) {
+                        addPointDeduplicated(currentCluster, p1)
+                        addPointDeduplicated(currentCluster, p2)
+                    } else if (!p1Inside && p2Inside && currentCluster.isNotEmpty()) {
+                        subStrokes.add(
+                            stroke.copy(
+                                id = UUID.randomUUID().toString(),
+                                points = currentCluster.toList()
+                            )
+                        )
+                        currentCluster = mutableListOf()
                     }
                 } else {
                     hasIntersected = true
-                    // Segment enters and/or exits the circle
+                    var handledExit = false
                     if (t1 in 0.0f..1.0f && !p1Inside) {
-                        // Segment enters the circle at t1
                         val entryPt = interpolate(p1, p2, t1)
                         addPointDeduplicated(currentCluster, entryPt)
 
@@ -237,10 +253,23 @@ object EraserEngine {
                     }
 
                     if (t2 in 0.0f..1.0f && !p2Inside) {
-                        // Segment exits the circle at t2
                         val exitPt = interpolate(p1, p2, t2)
                         addPointDeduplicated(currentCluster, exitPt)
                         addPointDeduplicated(currentCluster, p2)
+                        handledExit = true
+                    }
+                    // Preserve exterior segments when FP drift hits boundary t2 == 0 or t1 == 1
+                    if (!handledExit && p1Inside && !p2Inside) {
+                        addPointDeduplicated(currentCluster, p1)
+                        addPointDeduplicated(currentCluster, p2)
+                    } else if (!p1Inside && p2Inside && currentCluster.isNotEmpty()) {
+                        subStrokes.add(
+                            stroke.copy(
+                                id = UUID.randomUUID().toString(),
+                                points = currentCluster.toList()
+                            )
+                        )
+                        currentCluster = mutableListOf()
                     }
                 }
             }
@@ -260,5 +289,49 @@ object EraserEngine {
         }
 
         return subStrokes
+    }
+
+    private fun decodeNativeClipResult(stroke: Stroke, baseTimeMs: Long, res: FloatArray): List<Stroke>? {
+        val rawSubCount = res[0]
+        if (!rawSubCount.isFinite()) return null
+        val subCount = rawSubCount.toInt()
+        if (subCount < 0) return null
+        val out = ArrayList<Stroke>(subCount)
+        var pos = 1
+        val stride = NativeStrokeTessellator.ERASER_FLOATS_PER_POINT
+        for (s in 0 until subCount) {
+            if (pos >= res.size) return null
+            val rawLen = res[pos++]
+            if (!rawLen.isFinite()) return null
+            val len = rawLen.toInt()
+            if (len < 0) return null
+            val floatsNeeded = len.toLong() * stride.toLong()
+            if (pos.toLong() + floatsNeeded > res.size.toLong()) return null
+            val subPts = ArrayList<StrokePoint>(len)
+            for (k in 0 until len) {
+                val x = res[pos++]
+                val y = res[pos++]
+                val pressure = res[pos++]
+                val dtMs = res[pos++].toLong()
+                val tilt = res[pos++]
+                val orientation = res[pos++]
+                val speed = res[pos++]
+                val tm = baseTimeMs + dtMs
+                subPts.add(
+                    StrokePoint(
+                        x = x,
+                        y = y,
+                        pressure = pressure,
+                        timeMillis = tm,
+                        timeNanos = tm * 1_000_000L,
+                        tilt = tilt,
+                        orientation = orientation,
+                        speed = speed
+                    )
+                )
+            }
+            out.add(stroke.copy(id = UUID.randomUUID().toString(), points = subPts))
+        }
+        return out
     }
 }

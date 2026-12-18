@@ -301,7 +301,11 @@ pub fn tessellate_stroke(
         }
     }
 
-    let mut out = vec![0.0f32; seg_count * FLOATS_PER_SEGMENT];
+    let total_floats = match seg_count.checked_mul(FLOATS_PER_SEGMENT) {
+        Some(n) if n <= 64 * 1024 * 1024 => n,
+        _ => return Vec::new(),
+    };
+    let mut out = vec![0.0f32; total_floats];
     let mut offset = 0;
     for i in 0..seg_count {
         emit_segment_quad(
@@ -344,9 +348,17 @@ pub fn tessellate_raw_segments_into(
     quad_margin_ratio: f32,
     out: &mut [f32],
 ) -> usize {
+    let raw_req = match segment_count.checked_mul(RAW_SEGMENT_STRIDE) {
+        Some(n) => n,
+        None => return 0,
+    };
+    let out_req = match segment_count.checked_mul(FLOATS_PER_SEGMENT) {
+        Some(n) => n,
+        None => return 0,
+    };
     if segment_count == 0
-        || raw_segments.len() < segment_count * RAW_SEGMENT_STRIDE
-        || out.len() < segment_count * FLOATS_PER_SEGMENT
+        || raw_segments.len() < raw_req
+        || out.len() < out_req
     {
         return 0;
     }
@@ -409,7 +421,7 @@ pub fn tessellate_raw_segments_into(
         out_offset += FLOATS_PER_SEGMENT;
     }
 
-    segment_count * VERTICES_PER_SEGMENT
+    segment_count.checked_mul(VERTICES_PER_SEGMENT).unwrap_or(0)
 }
 
 /// Tessellates ONLY live raw segments whose padded world AABB intersects `[rect_min_x..rect_max_x, rect_min_y..rect_max_y]`.
@@ -430,7 +442,11 @@ pub fn tessellate_raw_segments_in_rect_into(
     quad_margin_ratio: f32,
     out: &mut [f32],
 ) -> usize {
-    if segment_count == 0 || raw_segments.len() < segment_count * RAW_SEGMENT_STRIDE {
+    let raw_req = match segment_count.checked_mul(RAW_SEGMENT_STRIDE) {
+        Some(n) => n,
+        None => return 0,
+    };
+    if segment_count == 0 || raw_segments.len() < raw_req {
         return 0;
     }
 
@@ -518,5 +534,5 @@ pub fn tessellate_raw_segments_in_rect_into(
         seg_off += RAW_SEGMENT_STRIDE;
     }
 
-    emitted_segments * VERTICES_PER_SEGMENT
+    emitted_segments.checked_mul(VERTICES_PER_SEGMENT).unwrap_or(0)
 }

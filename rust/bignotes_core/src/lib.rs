@@ -514,7 +514,7 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
     cy: jfloat,
     radius: jfloat,
 ) -> jfloatArray {
-    if point_count <= 0 {
+    if point_count <= 0 || !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return std::ptr::null_mut();
     }
     let count = point_count as usize;
@@ -526,9 +526,10 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
         Some(v) => v,
         None => return std::ptr::null_mut(),
     };
+    // 3-way contract: null = JNI/input error, empty float[0] = no intersection, [subCount, ...] = clipped result
     let output = match clip_stroke_by_circle(&input, count, cx, cy, radius) {
         Some(v) => v,
-        None => return std::ptr::null_mut(),
+        None => return make_f32_array(&env, &[]),
     };
     make_f32_array(&env, &output)
 }
@@ -653,10 +654,14 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
         Some(v) => v,
         None => return std::ptr::null_mut(),
     };
-    let kept: Vec<i32> = rdp_simplify_indices(&coords, epsilon)
-        .into_iter()
-        .filter_map(|i| i32::try_from(i).ok())
-        .collect();
+    let kept: Vec<i32> = if !epsilon.is_finite() || epsilon < 0.0 {
+        (0..point_count).collect()
+    } else {
+        rdp_simplify_indices(&coords, epsilon)
+            .into_iter()
+            .filter_map(|i| i32::try_from(i).ok())
+            .collect()
+    };
     make_i32_array(&env, &kept)
 }
 
@@ -823,7 +828,7 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
     {
         return 0;
     }
-    count as jint
+    i32::try_from(count).unwrap_or(0)
 }
 
 #[no_mangle]
@@ -880,6 +885,17 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
         Some(b) => b,
         None => return,
     };
+    if slot_id < 0
+        || (slot_id as usize) > crate::bvh::MAX_SLOT_ID
+        || !min_x.is_finite()
+        || !min_y.is_finite()
+        || !max_x.is_finite()
+        || !max_y.is_finite()
+        || min_x > max_x
+        || min_y > max_y
+    {
+        return;
+    }
     let mut p = [0.0f32; 8];
     if !read_f32_into_slice(&env, &probe8, &mut p) {
         return;
@@ -1034,6 +1050,17 @@ pub extern "system" fn Java_app_goodboy13_bignotes_core_geometry_NativeStrokeTes
         (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
         _ => return std::ptr::null_mut(),
     };
+
+    let mut total_id_bytes: usize = 0;
+    for &id_len in &lens {
+        if id_len < 0 {
+            return std::ptr::null_mut();
+        }
+        total_id_bytes = match total_id_bytes.checked_add(id_len as usize) {
+            Some(n) if n <= id_bytes.len() => n,
+            _ => return std::ptr::null_mut(),
+        };
+    }
 
     let mut total_pts: usize = 0;
     for chunk in meta.chunks_exact(5) {

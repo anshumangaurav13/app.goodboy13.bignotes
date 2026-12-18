@@ -23,18 +23,21 @@ data class InkBleedConfig(
     val meniscusRim: Float = 0.25f,       // Surface tension / coffee-ring perimeter darkening
     val chromaHalo: Float = 0.22f         // Chromatographic dye separation halo at fringe
 ) {
+    private fun Float.clampFinite(min: Float, max: Float, fallback: Float): Float =
+        if (isFinite()) coerceIn(min, max) else fallback
+
     fun clamped(): InkBleedConfig = copy(
-        bleedRatio = bleedRatio.coerceIn(0.0f, 1.50f),
-        bleedPower = bleedPower.coerceIn(0.50f, 4.50f),
-        coreShiftRatio = coreShiftRatio.coerceIn(-0.50f, 0.50f),
-        bleedBaseOpacity = bleedBaseOpacity.coerceIn(0.0f, 1.0f),
-        aaWidth = aaWidth.coerceIn(0.10f, 2.50f),
-        paperGrainMix = paperGrainMix.coerceIn(0.0f, 1.0f),
-        quadMarginRatio = quadMarginRatio.coerceIn(0.20f, 1.60f),
-        inkDilution = inkDilution.coerceIn(0.05f, 1.0f),
-        fiberFeathering = fiberFeathering.coerceIn(0.0f, 1.0f),
-        meniscusRim = meniscusRim.coerceIn(0.0f, 1.0f),
-        chromaHalo = chromaHalo.coerceIn(0.0f, 1.0f)
+        bleedRatio = bleedRatio.clampFinite(0.0f, 1.50f, DEFAULT.bleedRatio),
+        bleedPower = bleedPower.clampFinite(0.50f, 4.50f, DEFAULT.bleedPower),
+        coreShiftRatio = coreShiftRatio.clampFinite(-0.50f, 0.50f, DEFAULT.coreShiftRatio),
+        bleedBaseOpacity = bleedBaseOpacity.clampFinite(0.0f, 1.0f, DEFAULT.bleedBaseOpacity),
+        aaWidth = aaWidth.clampFinite(0.10f, 2.50f, DEFAULT.aaWidth),
+        paperGrainMix = paperGrainMix.clampFinite(0.0f, 1.0f, DEFAULT.paperGrainMix),
+        quadMarginRatio = quadMarginRatio.clampFinite(0.20f, 1.60f, DEFAULT.quadMarginRatio),
+        inkDilution = inkDilution.clampFinite(0.05f, 1.0f, DEFAULT.inkDilution),
+        fiberFeathering = fiberFeathering.clampFinite(0.0f, 1.0f, DEFAULT.fiberFeathering),
+        meniscusRim = meniscusRim.clampFinite(0.0f, 1.0f, DEFAULT.meniscusRim),
+        chromaHalo = chromaHalo.clampFinite(0.0f, 1.0f, DEFAULT.chromaHalo)
     )
 
     fun toJsonString(): String = JSONObject().apply {
@@ -150,11 +153,12 @@ data class InkBleedConfig(
                 val obj = JSONObject(raw)
                 val schemaVersion = obj.optInt("schemaVersion", 1)
                 val rawDilution = obj.optDouble("inkDilution", DEFAULT.inkDilution.toDouble()).toFloat()
+                val safeDilution = if (rawDilution.isFinite()) rawDilution else DEFAULT.inkDilution
                 // Migrate legacy 9x-overdraw dab dilution into equivalent single-pass SDF opacity
-                val migratedDilution = if (schemaVersion < SCHEMA_VERSION && rawDilution < 0.35f) {
-                    (1.0f - (1.0f - rawDilution.coerceIn(0.02f, 0.99f)).pow(9.0f)).coerceIn(0.25f, 0.96f)
+                val migratedDilution = if (schemaVersion < SCHEMA_VERSION && safeDilution < 0.35f) {
+                    (1.0f - (1.0f - safeDilution.coerceIn(0.02f, 0.99f)).pow(9.0f)).coerceIn(0.25f, 0.96f)
                 } else {
-                    rawDilution
+                    safeDilution
                 }
                 InkBleedConfig(
                     bleedRatio = obj.optDouble("bleedRatio", DEFAULT.bleedRatio.toDouble()).toFloat(),

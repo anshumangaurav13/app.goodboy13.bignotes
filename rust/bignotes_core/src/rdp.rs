@@ -2,7 +2,7 @@
 /// `xy` packs `[x0, y0, x1, y1, ...]`.
 pub fn rdp_simplify_indices(xy: &[f32], epsilon: f32) -> Vec<usize> {
     let n = xy.len() / 2;
-    if n <= 2 {
+    if n <= 2 || !epsilon.is_finite() || epsilon < 0.0 {
         return (0..n).collect();
     }
 
@@ -46,13 +46,13 @@ pub fn rdp_simplify_indices(xy: &[f32], epsilon: f32) -> Vec<usize> {
                 (dx * (y1 - py) - (x1 - px) * dy).abs() * inv_len
             };
 
-            if dist > max_dist {
+            if dist.is_finite() && dist > max_dist {
                 max_dist = dist;
                 max_idx = i;
             }
         }
 
-        if max_dist > epsilon {
+        if max_dist > epsilon && max_idx > start && max_idx < end {
             keep[max_idx] = true;
             stack.push((start, max_idx));
             stack.push((max_idx, end));
@@ -84,5 +84,12 @@ mod tests {
         ];
         let kept = rdp_simplify_indices(&pts, 0.5);
         assert_eq!(kept, vec![0, 2, 5]);
+    }
+
+    #[test]
+    fn test_rdp_negative_and_nan_epsilon_terminates() {
+        let pts = [0.0f32, 0.0, 10.0, 0.0, 20.0, 0.0];
+        assert_eq!(rdp_simplify_indices(&pts, -1.0), vec![0, 1, 2]);
+        assert_eq!(rdp_simplify_indices(&pts, f32::NAN), vec![0, 1, 2]);
     }
 }

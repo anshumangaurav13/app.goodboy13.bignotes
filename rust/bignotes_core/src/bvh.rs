@@ -47,6 +47,18 @@ impl BvhNode {
     }
 }
 
+pub const MAX_SLOT_ID: usize = 1_000_000;
+
+#[inline]
+fn is_valid_aabb(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> bool {
+    min_x.is_finite()
+        && min_y.is_finite()
+        && max_x.is_finite()
+        && max_y.is_finite()
+        && min_x <= max_x
+        && min_y <= max_y
+}
+
 pub struct NativeBvh {
     nodes: Vec<BvhNode>,
     root_index: i32,
@@ -73,10 +85,13 @@ impl NativeBvh {
         }
     }
 
-    fn allocate_node(&mut self) -> i32 {
+    fn allocate_node(&mut self) -> Option<i32> {
         if self.free_list_head == -1 {
             let old_cap = self.nodes.len();
-            let new_cap = old_cap * 2;
+            let new_cap = old_cap.checked_mul(2)?.min((i32::MAX as usize).max(old_cap));
+            if new_cap <= old_cap {
+                return None;
+            }
             self.nodes.resize(new_cap, BvhNode::empty());
             for i in old_cap..(new_cap - 1) {
                 self.nodes[i].parent = (i + 1) as i32;
@@ -92,7 +107,7 @@ impl NativeBvh {
         self.nodes[idx].right = -1;
         self.nodes[idx].height = 0;
         self.nodes[idx].slot_id = -1;
-        id
+        Some(id)
     }
 
     fn free_node(&mut self, id: i32) {
@@ -125,11 +140,23 @@ impl NativeBvh {
         self.slot_to_leaf.fill(-1);
     }
 
-    fn ensure_slot(&mut self, slot_id: usize) {
-        if slot_id >= self.slot_to_leaf.len() {
-            self.slot_to_leaf.resize(slot_id + 1, -1);
-            self.slot_probes.resize((slot_id + 1) * 8, f32::NAN);
+    fn ensure_slot(&mut self, slot_id: usize) -> bool {
+        if slot_id > MAX_SLOT_ID {
+            return false;
         }
+        if slot_id >= self.slot_to_leaf.len() {
+            let new_len = match slot_id.checked_add(1) {
+                Some(v) => v,
+                None => return false,
+            };
+            let new_probes_len = match new_len.checked_mul(8) {
+                Some(v) => v,
+                None => return false,
+            };
+            self.slot_to_leaf.resize(new_len, -1);
+            self.slot_probes.resize(new_probes_len, f32::NAN);
+        }
+        true
     }
 
     pub fn insert(
@@ -141,11 +168,13 @@ impl NativeBvh {
         max_y: f32,
         probe8: &[f32],
     ) {
-        if slot_id < 0 {
+        if slot_id < 0 || !is_valid_aabb(min_x, min_y, max_x, max_y) {
             return;
         }
         let sid = slot_id as usize;
-        self.ensure_slot(sid);
+        if !self.ensure_slot(sid) {
+            return;
+        }
         if self.slot_to_leaf[sid] != -1 {
             self.remove(slot_id);
         }
@@ -154,7 +183,10 @@ impl NativeBvh {
             self.slot_probes[sid * 8..(sid + 1) * 8].copy_from_slice(&probe8[..8]);
         }
 
-        let leaf = self.allocate_node();
+        let leaf = match self.allocate_node() {
+            Some(id) => id,
+            None => return,
+        };
         let lidx = leaf as usize;
         self.nodes[lidx].slot_id = slot_id;
         self.nodes[lidx].min_x = min_x;
@@ -237,7 +269,13 @@ impl NativeBvh {
         }
 
         let old_parent = self.nodes[sibling as usize].parent;
-        let new_parent = self.allocate_node();
+        let new_parent = match self.allocate_node() {
+            Some(id) => id,
+            None => {
+                self.free_node(leaf);
+                return;
+            }
+        };
         let leaf_node = self.nodes[leaf as usize];
         let sib_node = self.nodes[sibling as usize];
         {
@@ -434,12 +472,27 @@ impl NativeBvh {
     pub fn rebuild(&mut self, slot_ids: &[i32], bounds: &[f32], probes: &[f32]) {
         self.clear();
         let count = slot_ids.len();
-        if count == 0 || bounds.len() < count * 4 || probes.len() < count * 8 {
+        let bounds_req = match count.checked_mul(4) {
+            Some(v) => v,
+            None => return,
+        };
+        let probes_req = match count.checked_mul(8) {
+            Some(v) => v,
+            None => return,
+        };
+        if count == 0 || bounds.len() < bounds_req || probes.len() < probes_req {
             return;
         }
 
-        let max_slot = slot_ids.iter().copied().max().unwrap_or(0).max(0) as usize;
-        self.ensure_slot(max_slot);
+        let max_slot = slot_ids
+            .iter()
+            .copied()
+            .filter(|&sid| sid >= 0 && (sid as usize) <= MAX_SLOT_ID)
+            .max()
+            .unwrap_or(0) as usize;
+        if !self.ensure_slot(max_slot) {
+            return;
+        }
 
         let mut leaves = Vec::with_capacity(count);
         for i in 0..count {
@@ -448,16 +501,30 @@ impl NativeBvh {
                 continue;
             }
             let su = sid as usize;
+            if su > MAX_SLOT_ID || self.slot_to_leaf[su] != -1 {
+                // Skip out-of-range or duplicate slot_ids to prevent OOM and ghost leaves
+                continue;
+            }
+            let bbase = i * 4;
+            let min_x = bounds[bbase];
+            let min_y = bounds[bbase + 1];
+            let max_x = bounds[bbase + 2];
+            let max_y = bounds[bbase + 3];
+            if !is_valid_aabb(min_x, min_y, max_x, max_y) {
+                continue;
+            }
             self.slot_probes[su * 8..(su + 1) * 8].copy_from_slice(&probes[i * 8..(i + 1) * 8]);
 
-            let leaf = self.allocate_node();
-            let bbase = i * 4;
+            let leaf = match self.allocate_node() {
+                Some(id) => id,
+                None => break,
+            };
             let n = &mut self.nodes[leaf as usize];
             n.slot_id = sid;
-            n.min_x = bounds[bbase];
-            n.min_y = bounds[bbase + 1];
-            n.max_x = bounds[bbase + 2];
-            n.max_y = bounds[bbase + 3];
+            n.min_x = min_x;
+            n.min_y = min_y;
+            n.max_x = max_x;
+            n.max_y = max_y;
             n.height = 0;
             self.slot_to_leaf[su] = leaf;
             leaves.push(leaf);
@@ -475,11 +542,17 @@ impl NativeBvh {
 
     fn build_recursive(&mut self, leaves: &mut [i32]) -> i32 {
         let count = leaves.len();
+        if count == 0 {
+            return -1;
+        }
         if count == 1 {
             return leaves[0];
         }
         if count == 2 {
-            let parent = self.allocate_node();
+            let parent = match self.allocate_node() {
+                Some(id) => id,
+                None => return leaves[0],
+            };
             let left = leaves[0];
             let right = leaves[1];
             let ln = self.nodes[left as usize];
@@ -533,7 +606,10 @@ impl NativeBvh {
         let left_child = self.build_recursive(left_slice);
         let right_child = self.build_recursive(right_slice);
 
-        let parent = self.allocate_node();
+        let parent = match self.allocate_node() {
+            Some(id) => id,
+            None => return left_child,
+        };
         let ln = self.nodes[left_child as usize];
         let rn = self.nodes[right_child as usize];
         {
@@ -549,7 +625,12 @@ impl NativeBvh {
     }
 
     pub fn query_circle(&self, cx: f32, cy: f32, radius: f32) -> Vec<i32> {
-        if self.root_index == -1 {
+        if self.root_index == -1
+            || !cx.is_finite()
+            || !cy.is_finite()
+            || !radius.is_finite()
+            || radius < 0.0
+        {
             return Vec::new();
         }
         let rad_sq = radius * radius;
@@ -559,8 +640,12 @@ impl NativeBvh {
 
         while let Some(curr) = stack.pop() {
             let n = &self.nodes[curr as usize];
-            let clamped_x = cx.clamp(n.min_x, n.max_x);
-            let clamped_y = cy.clamp(n.min_y, n.max_y);
+            if !is_valid_aabb(n.min_x, n.min_y, n.max_x, n.max_y) {
+                continue;
+            }
+            // Non-panicking clamp avoiding f32::clamp abort on NaN or inverted bounds
+            let clamped_x = cx.max(n.min_x).min(n.max_x);
+            let clamped_y = cy.max(n.min_y).min(n.max_y);
             let dx = cx - clamped_x;
             let dy = cy - clamped_y;
             if dx * dx + dy * dy <= rad_sq {
@@ -705,5 +790,29 @@ mod tests {
 
         bvh.remove(0);
         assert_eq!(bvh.query_circle(15.0, 15.0, 4.0), vec![2]);
+    }
+
+    #[test]
+    fn test_bvh_rejects_nan_inverted_huge_and_duplicate_slots() {
+        let mut bvh = NativeBvh::new(16);
+        let probe = [10.0f32, 10.0, 0.0, 0.0, 20.0, 20.0, 10.0, 10.0];
+        // NaN, inverted, and out-of-range slot_ids must be ignored without panicking or OOM
+        bvh.insert(0, f32::NAN, 0.0, 10.0, 10.0, &probe);
+        bvh.insert(1, 20.0, 0.0, 10.0, 10.0, &probe);
+        bvh.insert(i32::MAX, 0.0, 0.0, 10.0, 10.0, &probe);
+        assert!(bvh.query_circle(10.0, 10.0, 50.0).is_empty());
+
+        // Duplicate slot_id in rebuild must not leave ghost leaves after remove()
+        let ids = [5, 5];
+        let bounds = [0.0f32, 0.0, 10.0, 10.0, 20.0, 20.0, 30.0, 30.0];
+        let probes = [
+            5.0f32, 5.0, 0.0, 0.0, 10.0, 10.0, 5.0, 5.0,
+            25.0, 25.0, 20.0, 20.0, 30.0, 30.0, 25.0, 25.0,
+        ];
+        bvh.rebuild(&ids, &bounds, &probes);
+        bvh.remove(5);
+        assert!(bvh.query_circle(5.0, 5.0, 50.0).is_empty());
+        assert!(bvh.query_circle(f32::NAN, 5.0, 10.0).is_empty());
+        assert!(bvh.query_circle(5.0, 5.0, -1.0).is_empty());
     }
 }

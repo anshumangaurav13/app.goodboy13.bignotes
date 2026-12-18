@@ -108,4 +108,29 @@ class EraserEngineTest {
         val distSq = EraserEngine.distSqPointToSegment(5f, 5f, 0f, 0f, 10f, 0f)
         assertEquals(25f, distSq, 0.001f)
     }
+
+    @Test
+    fun testClipStrokeByCircle_boundaryTouchPreservesExteriorSegments() {
+        // Circle at (50, 50) radius 10 => boundary at x=60 (t2 == 0) and x=40 (t1 == 1)
+        val exitingBoundary = createHorizontalStroke(60f, 100f, 50f)
+        val resExit = EraserEngine.clipStrokeByCircle(exitingBoundary, 50f, 50f, 10f)
+        assertEquals(1, resExit.size)
+        assertEquals(2, resExit[0].points.size)
+        assertEquals(60f, resExit[0].points[0].x, 0.01f)
+        assertEquals(100f, resExit[0].points[1].x, 0.01f)
+
+        val enteringBoundary = createHorizontalStroke(0f, 40f, 50f)
+        val resEnter = EraserEngine.clipStrokeByCircle(enteringBoundary, 50f, 50f, 10f)
+        assertEquals(1, resEnter.size)
+        assertEquals(2, resEnter[0].points.size)
+        assertEquals(0f, resEnter[0].points[0].x, 0.01f)
+        assertEquals(40f, resEnter[0].points[1].x, 0.01f)
+    }
+
+    @Test
+    fun testClipStrokeByCircle_nonFiniteRadiusIsNoOp() {
+        val stroke = createHorizontalStroke(0f, 100f, 50f)
+        assertEquals(listOf(stroke), EraserEngine.clipStrokeByCircle(stroke, 50f, 50f, Float.NaN))
+        assertEquals(listOf(stroke), EraserEngine.clipStrokeByCircle(stroke, 50f, 50f, -5f))
+    }
 }

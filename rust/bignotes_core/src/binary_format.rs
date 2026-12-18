@@ -180,24 +180,35 @@ pub fn compress_strokes_v6(
     point_floats: &[f32], // [x, y, pressure, tilt, orientation, speed] * totalPts
     point_times: &[i64],  // [timeMillis] * totalPts
 ) -> Option<Vec<u8>> {
+    let meta_req = stroke_count.checked_mul(5)?;
     if stroke_id_lens.len() < stroke_count
-        || stroke_meta_ints.len() < stroke_count * 5
+        || stroke_meta_ints.len() < meta_req
         || stroke_base_widths.len() < stroke_count
         || stroke_color_rgbs.len() < stroke_count
+        || i32::try_from(stroke_count).is_err()
     {
         return None;
     }
 
-    let mut raw = Vec::with_capacity(128 + stroke_count * 64);
+    let initial_cap = stroke_count
+        .saturating_mul(64)
+        .saturating_add(128)
+        .min(16 * 1024 * 1024);
+    let mut raw = Vec::with_capacity(initial_cap);
     raw.extend_from_slice(&(stroke_count as i32).to_be_bytes());
 
     let mut id_cursor = 0usize;
     let mut pt_cursor = 0usize;
 
     for s in 0..stroke_count {
-        let id_len = stroke_id_lens[s].max(0) as usize;
-        let id_slice = stroke_id_utf8.get(id_cursor..id_cursor + id_len)?;
-        id_cursor += id_len;
+        let raw_id_len = stroke_id_lens[s];
+        if raw_id_len < 0 {
+            return None;
+        }
+        let id_len = raw_id_len as usize;
+        let next_id_cursor = id_cursor.checked_add(id_len)?;
+        let id_slice = stroke_id_utf8.get(id_cursor..next_id_cursor)?;
+        id_cursor = next_id_cursor;
         let id_str = std::str::from_utf8(id_slice).ok()?;
         write_java_utf(&mut raw, id_str).ok()?;
 
@@ -206,7 +217,14 @@ pub fn compress_strokes_v6(
         let palette_index = stroke_meta_ints[m_base + 1];
         let is_ink: u8 = if stroke_meta_ints[m_base + 2] != 0 { 1 } else { 0 };
         let is_hl: u8 = if stroke_meta_ints[m_base + 3] != 0 { 1 } else { 0 };
-        let pt_count = stroke_meta_ints[m_base + 4].max(0) as usize;
+        let raw_pt_count = stroke_meta_ints[m_base + 4];
+        if raw_pt_count < 0 {
+            return None;
+        }
+        let pt_count = raw_pt_count as usize;
+        if pt_count > MAX_POINTS_PER_STROKE as usize {
+            return None;
+        }
 
         raw.extend_from_slice(&tone_id.to_be_bytes());
         raw.extend_from_slice(&stroke_base_widths[s].to_be_bytes());
@@ -217,9 +235,12 @@ pub fn compress_strokes_v6(
         raw.extend_from_slice(&(pt_count as i32).to_be_bytes());
 
         if pt_count > 0 {
-            if (pt_cursor + pt_count) * 6 > point_floats.len()
-                || (pt_cursor + pt_count) > point_times.len()
-            {
+            let next_pt_cursor = pt_cursor.checked_add(pt_count)?;
+            if next_pt_cursor > MAX_TOTAL_POINTS {
+                return None;
+            }
+            let pfloats_req = next_pt_cursor.checked_mul(6)?;
+            if pfloats_req > point_floats.len() || next_pt_cursor > point_times.len() {
                 return None;
             }
             let f0 = pt_cursor * 6;

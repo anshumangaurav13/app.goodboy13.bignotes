@@ -213,21 +213,28 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
             } else {
                 slotStrokes.size
             }
+            val pad = if (stroke.baseWidth.isFinite() && stroke.baseWidth > 0f) stroke.baseWidth * 0.5f else 0f
+            val bMinX = stroke.minX - pad
+            val bMinY = stroke.minY - pad
+            val bMaxX = stroke.maxX + pad
+            val bMaxY = stroke.maxY + pad
+            if (!bMinX.isFinite() || !bMinY.isFinite() || !bMaxX.isFinite() || !bMaxY.isFinite() || bMinX > bMaxX || bMinY > bMaxY) {
+                return
+            }
             if (slot == slotStrokes.size) {
                 slotStrokes.add(stroke)
             } else {
                 slotStrokes[slot] = stroke
             }
             strokeIdToSlot[stroke.id] = slot
-            val pad = stroke.baseWidth * 0.5f
             fillProbe8(stroke, probeScratch, 0)
             NativeStrokeTessellator.nativeBvhInsert(
                 nativeHandle,
                 slot,
-                stroke.minX - pad,
-                stroke.minY - pad,
-                stroke.maxX + pad,
-                stroke.maxY + pad,
+                bMinX,
+                bMinY,
+                bMaxX,
+                bMaxY,
                 probeScratch
             )
             return
@@ -237,15 +244,23 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
             remove(stroke.id)
         }
 
+        val pad = if (stroke.baseWidth.isFinite() && stroke.baseWidth > 0f) stroke.baseWidth * 0.5f else 0f
+        val bMinX = stroke.minX - pad
+        val bMinY = stroke.minY - pad
+        val bMaxX = stroke.maxX + pad
+        val bMaxY = stroke.maxY + pad
+        if (!bMinX.isFinite() || !bMinY.isFinite() || !bMaxX.isFinite() || !bMaxY.isFinite() || bMinX > bMaxX || bMinY > bMaxY) {
+            return
+        }
+
         val leaf = allocateNode()
         val node = nodes[leaf]
         node.stroke = stroke
 
-        val pad = stroke.baseWidth * 0.5f
-        node.minX = stroke.minX - pad
-        node.minY = stroke.minY - pad
-        node.maxX = stroke.maxX + pad
-        node.maxY = stroke.maxY + pad
+        node.minX = bMinX
+        node.minY = bMinY
+        node.maxX = bMaxX
+        node.maxY = bMaxY
         node.height = 0
 
         insertLeaf(leaf)
@@ -537,16 +552,24 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
         if (strokes.isEmpty()) return
 
         if (nativeHandle != 0L) {
-            val count = strokes.size
+            val validStrokes = strokes.filter { s ->
+                val pad = if (s.baseWidth.isFinite() && s.baseWidth > 0f) s.baseWidth * 0.5f else 0f
+                val bx0 = s.minX - pad
+                val by0 = s.minY - pad
+                val bx1 = s.maxX + pad
+                val by1 = s.maxY + pad
+                bx0.isFinite() && by0.isFinite() && bx1.isFinite() && by1.isFinite() && bx0 <= bx1 && by0 <= by1
+            }
+            val count = validStrokes.size
             val slotIds = IntArray(count)
             val bounds = FloatArray(count * 4)
             val probes = FloatArray(count * 8)
             var idx = 0
-            for (s in strokes) {
+            for (s in validStrokes) {
                 slotIds[idx] = idx
                 slotStrokes.add(s)
                 strokeIdToSlot[s.id] = idx
-                val pad = s.baseWidth * 0.5f
+                val pad = if (s.baseWidth.isFinite() && s.baseWidth > 0f) s.baseWidth * 0.5f else 0f
                 val bb = idx * 4
                 bounds[bb] = s.minX - pad
                 bounds[bb + 1] = s.minY - pad
@@ -559,7 +582,14 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
             return
         }
 
-        val strokeList = ArrayList(strokes)
+        val strokeList = strokes.filter { s ->
+            val pad = if (s.baseWidth.isFinite() && s.baseWidth > 0f) s.baseWidth * 0.5f else 0f
+            val bx0 = s.minX - pad
+            val by0 = s.minY - pad
+            val bx1 = s.maxX + pad
+            val by1 = s.maxY + pad
+            bx0.isFinite() && by0.isFinite() && bx1.isFinite() && by1.isFinite() && bx0 <= bx1 && by0 <= by1
+        }
         val leafIndices = IntArray(strokeList.size)
 
         for (i in strokeList.indices) {
@@ -567,7 +597,7 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
             val leaf = allocateNode()
             val n = nodes[leaf]
             n.stroke = s
-            val pad = s.baseWidth * 0.5f
+            val pad = if (s.baseWidth.isFinite() && s.baseWidth > 0f) s.baseWidth * 0.5f else 0f
             n.minX = s.minX - pad
             n.minY = s.minY - pad
             n.maxX = s.maxX + pad
@@ -689,7 +719,9 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
                 NativeStrokeTessellator.nativeBvhQueryCircle(nativeHandle, cx, cy, radius)
             )
         }
-        if (rootIndex == -1) return emptyList()
+        if (rootIndex == -1 || !cx.isFinite() || !cy.isFinite() || !radius.isFinite() || radius < 0f) {
+            return emptyList()
+        }
 
         val radSq = radius * radius
         val results = ArrayList<Stroke>(32)
@@ -701,10 +733,15 @@ class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
         while (stackPtr > 0) {
             val current = queryStack[--stackPtr]
             val node = nodes[current]
+            if (!node.minX.isFinite() || !node.minY.isFinite() || !node.maxX.isFinite() || !node.maxY.isFinite() ||
+                node.minX > node.maxX || node.minY > node.maxY
+            ) {
+                continue
+            }
 
-            // Distance from circle center (cx, cy) to closest point on AABB
-            val clampedX = cx.coerceIn(node.minX, node.maxX)
-            val clampedY = cy.coerceIn(node.minY, node.maxY)
+            // Distance from circle center (cx, cy) to closest point on AABB (non-throwing clamp)
+            val clampedX = cx.coerceAtLeast(node.minX).coerceAtMost(node.maxX)
+            val clampedY = cy.coerceAtLeast(node.minY).coerceAtMost(node.maxY)
             val dx = cx - clampedX
             val dy = cy - clampedY
 

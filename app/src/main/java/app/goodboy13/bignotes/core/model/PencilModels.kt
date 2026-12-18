@@ -74,6 +74,7 @@ data class BezierControlPoints(
      * Solves for t where B_x(t) == rawPressure, then returns B_y(t).
      */
     fun solveY(rawPressure: Float): Float {
+        if (!rawPressure.isFinite()) return 0.0f
         val clamped = rawPressure.coerceIn(0.0f, 1.0f)
         if (clamped <= 0.0f) return 0.0f
         if (clamped >= 1.0f) return 1.0f
@@ -131,18 +132,24 @@ data class Stroke(
         var mnY = Float.POSITIVE_INFINITY
         var mxX = Float.NEGATIVE_INFINITY
         var mxY = Float.NEGATIVE_INFINITY
-        val pad = if (isHighlighter) maxOf(baseWidth * 6.5f, 36.0f) else maxOf(baseWidth * 2.0f, 12.0f)
+        val safeBaseWidth = if (baseWidth.isFinite()) baseWidth.coerceAtLeast(0.0f) else 0.0f
+        val pad = if (isHighlighter) maxOf(safeBaseWidth * 6.5f, 36.0f) else maxOf(safeBaseWidth * 2.0f, 12.0f)
         for (i in 0 until points.size) {
             val p = points[i]
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
             if (p.x < mnX) mnX = p.x
             if (p.y < mnY) mnY = p.y
             if (p.x > mxX) mxX = p.x
             if (p.y > mxY) mxY = p.y
         }
-        minX = if (mnX.isInfinite()) 0f else mnX - pad
-        minY = if (mnY.isInfinite()) 0f else mnY - pad
-        maxX = if (mxX.isInfinite()) 0f else mxX + pad
-        maxY = if (mxY.isInfinite()) 0f else mxY + pad
+        val bMinX = if (mnX.isInfinite()) 0f else mnX - pad
+        val bMinY = if (mnY.isInfinite()) 0f else mnY - pad
+        val bMaxX = if (mxX.isInfinite()) 0f else mxX + pad
+        val bMaxY = if (mxY.isInfinite()) 0f else mxY + pad
+        minX = minOf(bMinX, bMaxX)
+        minY = minOf(bMinY, bMaxY)
+        maxX = maxOf(bMinX, bMaxX)
+        maxY = maxOf(bMinY, bMaxY)
     }
 }
 

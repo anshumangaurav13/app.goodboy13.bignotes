@@ -57,4 +57,23 @@ class InkBleedConfigTest {
         assertEquals(0.00f, extreme.meniscusRim, 1e-5f)
         assertEquals(0.00f, extreme.chromaHalo, 1e-5f)
     }
+
+    @Test
+    fun `clamped replaces NaN and infinite values with defaults`() {
+        val bad = InkBleedConfig(
+            bleedRatio = Float.NaN,
+            bleedPower = Float.POSITIVE_INFINITY,
+            coreShiftRatio = Float.NEGATIVE_INFINITY,
+            bleedBaseOpacity = Float.NaN,
+            aaWidth = Float.NaN,
+            paperGrainMix = Float.NaN,
+            quadMarginRatio = Float.NaN,
+            inkDilution = Float.NaN,
+            fiberFeathering = Float.NaN,
+            meniscusRim = Float.NaN,
+            chromaHalo = Float.NaN
+        ).clamped()
+
+        assertEquals(InkBleedConfig.DEFAULT, bad)
+    }
 }

@@ -12,7 +12,7 @@ import app.goodboy13.bignotes.core.spatial.AabbBvhTree
  */
 class SpatialStrokeIndex(
     @Suppress("UNUSED_PARAMETER") cellSize: Float = 128f
-) {
+) : AutoCloseable {
     private val tree = AabbBvhTree(initialCapacity = 512)
 
     val size: Int get() = tree.size()
@@ -45,6 +45,10 @@ class SpatialStrokeIndex(
 
     fun clear() {
         tree.clear()
+    }
+
+    override fun close() {
+        tree.close()
     }
 
     companion object {

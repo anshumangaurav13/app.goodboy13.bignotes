@@ -109,11 +109,23 @@ pub fn clip_stroke_by_circle(
     cy: f32,
     radius: f32,
 ) -> Option<Vec<f32>> {
-    if point_count == 0 || packed.len() < point_count * ERASER_FLOATS_PER_POINT {
-        return Some(vec![0.0]);
+    if point_count == 0
+        || !cx.is_finite()
+        || !cy.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return None;
+    }
+    let required = point_count.checked_mul(ERASER_FLOATS_PER_POINT)?;
+    if packed.len() < required {
+        return None;
     }
 
     let rad_sq = radius * radius;
+    if !rad_sq.is_finite() {
+        return None;
+    }
     let pts: Vec<EraserPt> = packed
         .chunks_exact(ERASER_FLOATS_PER_POINT)
         .take(point_count)
@@ -131,7 +143,8 @@ pub fn clip_stroke_by_circle(
     if pts.len() == 1 {
         let dx = pts[0].x - cx;
         let dy = pts[0].y - cy;
-        return if (dx * dx + dy * dy) <= rad_sq {
+        let d2 = dx * dx + dy * dy;
+        return if d2.is_finite() && d2 <= rad_sq {
             Some(vec![0.0])
         } else {
             None
@@ -144,7 +157,8 @@ pub fn clip_stroke_by_circle(
 
     let first_dx = pts[0].x - cx;
     let first_dy = pts[0].y - cy;
-    if (first_dx * first_dx + first_dy * first_dy) > rad_sq {
+    let first_d2 = first_dx * first_dx + first_dy * first_dy;
+    if !first_d2.is_finite() || first_d2 > rad_sq {
         current_cluster.push(pts[0]);
     } else {
         has_intersected = true;
@@ -154,17 +168,30 @@ pub fn clip_stroke_by_circle(
         let p1 = pts[i];
         let p2 = pts[i + 1];
 
+        if !p1.x.is_finite() || !p1.y.is_finite() || !p2.x.is_finite() || !p2.y.is_finite() {
+            if p2.x.is_finite() && p2.y.is_finite() {
+                let fx = p2.x - cx;
+                let fy = p2.y - cy;
+                if (fx * fx + fy * fy) > rad_sq {
+                    push_dedup(&mut current_cluster, p2);
+                }
+            }
+            continue;
+        }
+
         let dx = p2.x - p1.x;
         let dy = p2.y - p1.y;
         let a = dx * dx + dy * dy;
 
         let f1x = p1.x - cx;
         let f1y = p1.y - cy;
-        let p1_inside = (f1x * f1x + f1y * f1y) <= rad_sq;
+        let p1_dist_sq = f1x * f1x + f1y * f1y;
+        let p1_inside = p1_dist_sq <= rad_sq;
 
         let f2x = p2.x - cx;
         let f2y = p2.y - cy;
-        let p2_inside = (f2x * f2x + f2y * f2y) <= rad_sq;
+        let p2_dist_sq = f2x * f2x + f2y * f2y;
+        let p2_inside = p2_dist_sq <= rad_sq;
 
         if p1_inside || p2_inside {
             has_intersected = true;
@@ -178,24 +205,35 @@ pub fn clip_stroke_by_circle(
         }
 
         let b = 2.0 * (f1x * dx + f1y * dy);
-        let c = (f1x * f1x + f1y * f1y) - rad_sq;
+        let c = p1_dist_sq - rad_sq;
         let disc = b * b - 4.0 * a * c;
 
-        if disc < 0.0 {
+        if !disc.is_finite() || disc < 0.0 {
             if !p1_inside && !p2_inside {
                 push_dedup(&mut current_cluster, p2);
+            } else if p1_inside && !p2_inside {
+                push_dedup(&mut current_cluster, p1);
+                push_dedup(&mut current_cluster, p2);
+            } else if !p1_inside && p2_inside && !current_cluster.is_empty() {
+                sub_strokes.push(std::mem::take(&mut current_cluster));
             }
         } else {
             let sqrt_disc = disc.sqrt();
             let t1 = (-b - sqrt_disc) / (2.0 * a);
             let t2 = (-b + sqrt_disc) / (2.0 * a);
 
-            if t2 <= 0.0 || t1 >= 1.0 {
+            if !t1.is_finite() || !t2.is_finite() || t2 < 0.0 || t1 > 1.0 {
                 if !p1_inside && !p2_inside {
                     push_dedup(&mut current_cluster, p2);
+                } else if p1_inside && !p2_inside {
+                    push_dedup(&mut current_cluster, p1);
+                    push_dedup(&mut current_cluster, p2);
+                } else if !p1_inside && p2_inside && !current_cluster.is_empty() {
+                    sub_strokes.push(std::mem::take(&mut current_cluster));
                 }
             } else {
                 has_intersected = true;
+                let mut handled_exit = false;
                 if (0.0..=1.0).contains(&t1) && !p1_inside {
                     let entry_pt = interpolate_pt(p1, p2, t1);
                     push_dedup(&mut current_cluster, entry_pt);
@@ -207,6 +245,14 @@ pub fn clip_stroke_by_circle(
                     let exit_pt = interpolate_pt(p1, p2, t2);
                     push_dedup(&mut current_cluster, exit_pt);
                     push_dedup(&mut current_cluster, p2);
+                    handled_exit = true;
+                }
+                // Preserve exterior segment when FP drift causes boundary t2 == 0 or t1 == 1 edge cases
+                if !handled_exit && p1_inside && !p2_inside {
+                    push_dedup(&mut current_cluster, p1);
+                    push_dedup(&mut current_cluster, p2);
+                } else if !p1_inside && p2_inside && !current_cluster.is_empty() {
+                    sub_strokes.push(std::mem::take(&mut current_cluster));
                 }
             }
         }
@@ -273,5 +319,24 @@ mod tests {
             100.0, 0.0, 0.5, 100.0, 0.0, 0.0, 0.2,
         ];
         assert!(clip_stroke_by_circle(&packed, 2, 50.0, 40.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn test_boundary_touch_and_invalid_inputs() {
+        // Starts exactly on boundary (60, 0) and exits to (100, 0)
+        let exit_packed = [
+            60.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.2,
+            100.0, 0.0, 0.5, 100.0, 0.0, 0.0, 0.2,
+        ];
+        let clipped = clip_stroke_by_circle(&exit_packed, 2, 50.0, 0.0, 10.0).unwrap();
+        assert_eq!(clipped[0] as usize, 1);
+        assert_eq!(clipped[1] as usize, 2);
+        assert!((clipped[2] - 60.0).abs() < 1e-3);
+        assert!((clipped[2 + ERASER_FLOATS_PER_POINT] - 100.0).abs() < 1e-3);
+
+        // Short buffer / negative radius return None instead of wiping the stroke
+        assert!(clip_stroke_by_circle(&[0.0, 0.0], 2, 50.0, 0.0, 10.0).is_none());
+        assert!(clip_stroke_by_circle(&exit_packed, 2, 50.0, 0.0, -10.0).is_none());
+        assert!(clip_stroke_by_circle(&exit_packed, 2, f32::NAN, 0.0, 10.0).is_none());
     }
 }

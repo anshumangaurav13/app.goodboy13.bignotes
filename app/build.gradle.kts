@@ -21,6 +21,11 @@ android {
         versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Explicit 64-bit ABI decision matching Rust prebuilt/compiled native libraries and ML Kit libs
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     val keystorePropsFile = rootProject.file("keystore.properties")
@@ -118,10 +123,17 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
-tasks.register<Exec>("buildRustCore") {
+val skipRustBuild = providers.gradleProperty("skipRustBuild").map { it.toBoolean() }.getOrElse(false)
+
+val buildRustCore = tasks.register<Exec>("buildRustCore") {
     group = "build"
     description = "Builds the native Rust bignotes_core cdylib for Android using cargo-ndk."
     workingDir = File(rootDir, "rust/bignotes_core")
+    inputs.dir(File(rootDir, "rust/bignotes_core/src"))
+    inputs.file(File(rootDir, "rust/bignotes_core/Cargo.toml"))
+    inputs.file(File(rootDir, "rust/bignotes_core/Cargo.lock"))
+    outputs.dir(file("src/main/jniLibs"))
+    enabled = !skipRustBuild
     commandLine(
         "cargo", "ndk",
         "-t", "arm64-v8a",
@@ -129,4 +141,8 @@ tasks.register<Exec>("buildRustCore") {
         "-o", file("src/main/jniLibs").absolutePath,
         "build", "--release"
     )
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(buildRustCore)
 }
