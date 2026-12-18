@@ -1,7 +1,9 @@
 import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -25,10 +27,43 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) {
+            FileInputStream(keystorePropsFile).use { load(it) }
+        }
+    }
+    val releaseStorePath = keystoreProps.getProperty("storeFile") ?: System.getenv("BIGNOTES_KEYSTORE_PATH")
+    val releaseStorePassword = keystoreProps.getProperty("storePassword") ?: System.getenv("BIGNOTES_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = keystoreProps.getProperty("keyAlias") ?: System.getenv("BIGNOTES_KEY_ALIAS")
+    val releaseKeyPassword = keystoreProps.getProperty("keyPassword") ?: System.getenv("BIGNOTES_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank() &&
+        rootProject.file(releaseStorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("BigNotes: No release keystore configured (keystore.properties or BIGNOTES_KEYSTORE_* env vars). Building unsigned release APK.")
+                null
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -157,7 +192,8 @@ tasks.register("archiveReleaseApk") {
 
     doLast {
         val buildDir = layout.buildDirectory.asFile.get()
-        val apkFile = File(buildDir, "outputs/apk/release/app-release.apk")
+        val apkFile = File(buildDir, "outputs/apk/release/app-release.apk").takeIf { it.exists() }
+            ?: File(buildDir, "outputs/apk/release/app-release-unsigned.apk")
         if (!apkFile.exists()) {
             println("Release APK not found at ${apkFile.absolutePath}")
             return@doLast

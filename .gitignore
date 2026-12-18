@@ -22,3 +22,8 @@ archives/apks/*.apk
 
 # Rust target directories
 rust/**/target/
+
+# Release signing credentials (never commit)
+keystore.properties
+*.jks
+*.keystore
