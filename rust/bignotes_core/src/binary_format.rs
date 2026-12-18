@@ -287,8 +287,14 @@ pub fn compress_strokes_v6(
 ///   - `paletteIndex: i32`
 ///   - `isInk: u8`, `isHighlighter: u8`
 ///   - `pointCount: i32`
-///   - For each point (36 bytes):
+///   - For each point (32 bytes):
 ///     - `x: f32, y: f32, pressure: f32, timeMillis: i64, tilt: f32, orientation: f32, speed: f32`
+const MAX_INFLATED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STROKES: i32 = 500_000;
+const MAX_POINTS_PER_STROKE: i32 = 2_000_000;
+const MAX_TOTAL_POINTS: usize = 10_000_000;
+const MAX_OUT_BYTES: usize = 384 * 1024 * 1024;
+
 pub fn decompress_strokes_block(compressed: &[u8], version: u8) -> Option<Vec<u8>> {
     if version != VERSION_V1_DEFLATED
         && version != VERSION_V3_DEFLATED
@@ -299,21 +305,26 @@ pub fn decompress_strokes_block(compressed: &[u8], version: u8) -> Option<Vec<u8
         return None;
     }
 
-    let mut decoder = ZlibDecoder::new(compressed);
-    let mut inflated = Vec::with_capacity(compressed.len() * 3);
+    let mut decoder = ZlibDecoder::new(compressed).take((MAX_INFLATED_BYTES + 1) as u64);
+    let initial_cap = compressed.len().saturating_mul(3).min(1024 * 1024);
+    let mut inflated = Vec::with_capacity(initial_cap);
     decoder.read_to_end(&mut inflated).ok()?;
-
-    let mut r = Reader::new(&inflated);
-    let stroke_count = r.read_i32_be()?;
-    if stroke_count < 0 {
+    if inflated.len() > MAX_INFLATED_BYTES {
         return None;
     }
 
-    let mut out = Vec::with_capacity(inflated.len() * 2 + 16);
+    let mut r = Reader::new(&inflated);
+    let stroke_count = r.read_i32_be()?;
+    if stroke_count < 0 || stroke_count > MAX_STROKES {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(inflated.len().min(4 * 1024 * 1024));
     out.extend_from_slice(&stroke_count.to_le_bytes());
 
     let has_highlighter = version >= VERSION_V3_DEFLATED;
     let has_stylus_dyn = version >= VERSION_V6_DEFLATED;
+    let mut total_points: usize = 0;
 
     for _ in 0..stroke_count {
         let stroke_id = r.read_java_utf_to_utf8()?;
@@ -328,12 +339,23 @@ pub fn decompress_strokes_block(compressed: &[u8], version: u8) -> Option<Vec<u8
             0u8
         };
         let point_count = r.read_i32_be()?;
-        if point_count < 0 {
+        if point_count < 0 || point_count > MAX_POINTS_PER_STROKE {
+            return None;
+        }
+        total_points = total_points.checked_add(point_count as usize)?;
+        if total_points > MAX_TOTAL_POINTS {
             return None;
         }
 
         let id_bytes = stroke_id.as_bytes();
-        out.extend_from_slice(&(id_bytes.len() as i32).to_le_bytes());
+        let entry_bytes = 26usize
+            .checked_add(id_bytes.len())?
+            .checked_add((point_count as usize).checked_mul(32)?)?;
+        if out.len().checked_add(entry_bytes)? > MAX_OUT_BYTES {
+            return None;
+        }
+        let id_len_i32 = i32::try_from(id_bytes.len()).ok()?;
+        out.extend_from_slice(&id_len_i32.to_le_bytes());
         out.extend_from_slice(id_bytes);
         out.extend_from_slice(&tone_id.to_le_bytes());
         out.extend_from_slice(&base_width.to_le_bytes());
@@ -382,7 +404,7 @@ pub fn decompress_strokes_block(compressed: &[u8], version: u8) -> Option<Vec<u8
                 cur_x += (dx as f32) / QUANTIZE_SCALE;
                 cur_y += (dy as f32) / QUANTIZE_SCALE;
                 let pt_p = (raw_p as f32) / 255.0;
-                cur_time += dt as i64;
+                cur_time = cur_time.wrapping_add(dt as i64);
 
                 out.extend_from_slice(&cur_x.to_le_bytes());
                 out.extend_from_slice(&cur_y.to_le_bytes());
@@ -443,5 +465,20 @@ mod tests {
         assert!((y0 - 20.0).abs() < 1e-4);
         assert!((x1 - 25.5).abs() < 0.1);
         assert!((y1 - 32.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_decompression_bomb_rejected() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let chunk = vec![0u8; 1024 * 1024];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        for _ in 0..66 {
+            encoder.write_all(&chunk).unwrap();
+        }
+        let bomb = encoder.finish().unwrap();
+        assert!(decompress_strokes_block(&bomb, VERSION_V6_DEFLATED).is_none());
     }
 }

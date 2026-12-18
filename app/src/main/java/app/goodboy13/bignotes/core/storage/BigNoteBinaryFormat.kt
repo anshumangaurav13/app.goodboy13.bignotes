@@ -251,7 +251,10 @@ object BigNoteBinaryFormat {
             VERSION_RAW -> {
                 // Version 2: Raw Instantaneous Binary Dump
                 val strokeCount = `in`.readInt()
-                val strokes = ArrayList<Stroke>(strokeCount)
+                if (strokeCount < 0 || strokeCount > MAX_STROKES) {
+                    throw IllegalArgumentException("Invalid stroke count: $strokeCount")
+                }
+                val strokes = ArrayList<Stroke>(strokeCount.coerceAtMost(4096))
 
                 for (s in 0 until strokeCount) {
                     val strokeId = `in`.readUTF()
@@ -263,7 +266,10 @@ object BigNoteBinaryFormat {
                     val isInk = `in`.readBoolean()
 
                     val pointCount = `in`.readInt()
-                    val points = ArrayList<StrokePoint>(pointCount)
+                    if (pointCount < 0 || pointCount > MAX_POINTS_PER_STROKE) {
+                        throw IllegalArgumentException("Invalid point count: $pointCount")
+                    }
+                    val points = ArrayList<StrokePoint>(pointCount.coerceAtMost(4096))
                     for (p in 0 until pointCount) {
                         val x = `in`.readFloat()
                         val y = `in`.readFloat()
@@ -299,77 +305,106 @@ object BigNoteBinaryFormat {
             VERSION_V1_DEFLATED, VERSION_V3_DEFLATED, VERSION_V4_DEFLATED, VERSION_V5_DEFLATED, VERSION_V6_DEFLATED -> {
                 // Version 1 / Version 3 / Version 4 / Version 5 / Version 6
                 val compressedSize = `in`.readInt()
+                if (compressedSize < 0 || compressedSize > MAX_COMPRESSED_BYTES || compressedSize > bytes.size) {
+                    throw IllegalArgumentException("Invalid compressed block size: $compressedSize")
+                }
                 val compressedBytes = ByteArray(compressedSize)
                 `in`.readFully(compressedBytes)
 
                 val strokes = decompressStrokesNative(compressedBytes, version.toInt()) ?: run {
                     val strokeByteIn = ByteArrayInputStream(compressedBytes)
-                    val inflaterIn = InflaterInputStream(strokeByteIn, Inflater())
-                    val strokeDataIn = DataInputStream(inflaterIn)
+                    val inflater = Inflater()
+                    try {
+                        InflaterInputStream(strokeByteIn, inflater).use { inflaterIn ->
+                            val strokeDataIn = DataInputStream(inflaterIn)
 
-                    val strokeCount = strokeDataIn.readInt()
-                    val list = ArrayList<Stroke>(strokeCount)
-
-                    for (s in 0 until strokeCount) {
-                        val strokeId = strokeDataIn.readUTF()
-                        val toneId = strokeDataIn.readInt()
-                        val tone = PencilTone.entries.find { it.id == toneId } ?: PencilTone.SOFT
-                        val baseWidth = strokeDataIn.readFloat()
-                        val colorRgb = strokeDataIn.readLong()
-                        val paletteIndex = strokeDataIn.readInt()
-                        val isInk = strokeDataIn.readBoolean()
-                        val isHighlighter = if (version >= VERSION_V3_DEFLATED) strokeDataIn.readBoolean() else false
-
-                        val pointCount = strokeDataIn.readInt()
-                        val points = ArrayList<StrokePoint>(pointCount)
-
-                        if (pointCount > 0) {
-                            var curX = strokeDataIn.readFloat()
-                            var curY = strokeDataIn.readFloat()
-                            var curP = (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f
-                            var curTime = strokeDataIn.readLong()
-                            val initTilt = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
-                            val initOrient = if (version >= VERSION_V6_DEFLATED) decodeOrientByte(strokeDataIn.readByte().toInt()) else 0f
-                            val initSpeed = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
-                            points.add(StrokePoint(curX, curY, curP, curTime, tilt = initTilt, orientation = initOrient, speed = initSpeed))
-
-                            for (p in 1 until pointCount) {
-                                val dx = strokeDataIn.readShort()
-                                val dy = strokeDataIn.readShort()
-                                val rawP = strokeDataIn.readByte()
-                                val dt = strokeDataIn.readInt()
-                                val ptTilt = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
-                                val ptOrient = if (version >= VERSION_V6_DEFLATED) decodeOrientByte(strokeDataIn.readByte().toInt()) else 0f
-                                val ptSpeed = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
-
-                                curX += dx.toFloat() / V1_QUANTIZE_SCALE
-                                curY += dy.toFloat() / V1_QUANTIZE_SCALE
-                                curP = (rawP.toInt() and 0xFF) / 255.0f
-                                curTime += dt
-
-                                points.add(StrokePoint(curX, curY, curP, curTime, tilt = ptTilt, orientation = ptOrient, speed = ptSpeed))
+                            val strokeCount = strokeDataIn.readInt()
+                            if (strokeCount < 0 || strokeCount > MAX_STROKES) {
+                                throw IllegalArgumentException("Invalid stroke count: $strokeCount")
                             }
-                        }
+                            val list = ArrayList<Stroke>(strokeCount.coerceAtMost(4096))
+                            var totalPoints = 0L
 
-                        list.add(
-                            Stroke(
-                                id = strokeId,
-                                points = points,
-                                tone = tone,
-                                baseWidth = baseWidth,
-                                colorRgb = colorRgb,
-                                paletteIndex = paletteIndex,
-                                isInk = isInk,
-                                isHighlighter = isHighlighter
-                            )
-                        )
+                            for (s in 0 until strokeCount) {
+                                if (inflater.bytesWritten > MAX_INFLATED_BYTES) {
+                                    throw IllegalArgumentException("Decompressed stroke block exceeds limit")
+                                }
+                                val strokeId = strokeDataIn.readUTF()
+                                val toneId = strokeDataIn.readInt()
+                                val tone = PencilTone.entries.find { it.id == toneId } ?: PencilTone.SOFT
+                                val baseWidth = strokeDataIn.readFloat()
+                                val colorRgb = strokeDataIn.readLong()
+                                val paletteIndex = strokeDataIn.readInt()
+                                val isInk = strokeDataIn.readBoolean()
+                                val isHighlighter = if (version >= VERSION_V3_DEFLATED) strokeDataIn.readBoolean() else false
+
+                                val pointCount = strokeDataIn.readInt()
+                                if (pointCount < 0 || pointCount > MAX_POINTS_PER_STROKE) {
+                                    throw IllegalArgumentException("Invalid point count: $pointCount")
+                                }
+                                totalPoints += pointCount.toLong()
+                                if (totalPoints > MAX_TOTAL_POINTS) {
+                                    throw IllegalArgumentException("Total point count exceeds limit: $totalPoints")
+                                }
+                                val points = ArrayList<StrokePoint>(pointCount.coerceAtMost(4096))
+
+                                if (pointCount > 0) {
+                                    var curX = strokeDataIn.readFloat()
+                                    var curY = strokeDataIn.readFloat()
+                                    var curP = (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f
+                                    var curTime = strokeDataIn.readLong()
+                                    val initTilt = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
+                                    val initOrient = if (version >= VERSION_V6_DEFLATED) decodeOrientByte(strokeDataIn.readByte().toInt()) else 0f
+                                    val initSpeed = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
+                                    points.add(StrokePoint(curX, curY, curP, curTime, tilt = initTilt, orientation = initOrient, speed = initSpeed))
+
+                                    for (p in 1 until pointCount) {
+                                        if ((p and 1023) == 0 && inflater.bytesWritten > MAX_INFLATED_BYTES) {
+                                            throw IllegalArgumentException("Decompressed stroke block exceeds limit")
+                                        }
+                                        val dx = strokeDataIn.readShort()
+                                        val dy = strokeDataIn.readShort()
+                                        val rawP = strokeDataIn.readByte()
+                                        val dt = strokeDataIn.readInt()
+                                        val ptTilt = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
+                                        val ptOrient = if (version >= VERSION_V6_DEFLATED) decodeOrientByte(strokeDataIn.readByte().toInt()) else 0f
+                                        val ptSpeed = if (version >= VERSION_V6_DEFLATED) (strokeDataIn.readByte().toInt() and 0xFF) / 255.0f else 0f
+
+                                        curX += dx.toFloat() / V1_QUANTIZE_SCALE
+                                        curY += dy.toFloat() / V1_QUANTIZE_SCALE
+                                        curP = (rawP.toInt() and 0xFF) / 255.0f
+                                        curTime += dt
+
+                                        points.add(StrokePoint(curX, curY, curP, curTime, tilt = ptTilt, orientation = ptOrient, speed = ptSpeed))
+                                    }
+                                }
+
+                                list.add(
+                                    Stroke(
+                                        id = strokeId,
+                                        points = points,
+                                        tone = tone,
+                                        baseWidth = baseWidth,
+                                        colorRgb = colorRgb,
+                                        paletteIndex = paletteIndex,
+                                        isInk = isInk,
+                                        isHighlighter = isHighlighter
+                                    )
+                                )
+                            }
+                            list
+                        }
+                    } finally {
+                        inflater.end()
                     }
-                    list
                 }
 
                 val images = if (version >= VERSION_V4_DEFLATED) {
                     val imgCount = `in`.readInt()
-                    val list = ArrayList<app.goodboy13.bignotes.core.model.CanvasImage>(imgCount)
+                    if (imgCount < 0 || imgCount > MAX_IMAGES) {
+                        throw IllegalArgumentException("Invalid image count: $imgCount")
+                    }
+                    val list = ArrayList<app.goodboy13.bignotes.core.model.CanvasImage>(imgCount.coerceAtMost(256))
                     for (i in 0 until imgCount) {
                         list.add(
                             app.goodboy13.bignotes.core.model.CanvasImage(
@@ -395,7 +430,10 @@ object BigNoteBinaryFormat {
 
                 val textBlocks = if (version >= VERSION_V5_DEFLATED) {
                     val count = `in`.readInt()
-                    val list = ArrayList<RecognizedTextBlock>(count)
+                    if (count < 0 || count > MAX_TEXT_BLOCKS) {
+                        throw IllegalArgumentException("Invalid text block count: $count")
+                    }
+                    val list = ArrayList<RecognizedTextBlock>(count.coerceAtMost(1024))
                     for (i in 0 until count) {
                         list.add(
                             RecognizedTextBlock(
@@ -499,20 +537,32 @@ object BigNoteBinaryFormat {
         )
     }
 
+    private const val MAX_COMPRESSED_BYTES = 32 * 1024 * 1024
+    private const val MAX_INFLATED_BYTES = 64L * 1024L * 1024L
+    private const val MAX_STROKES = 500_000
+    private const val MAX_POINTS_PER_STROKE = 2_000_000
+    private const val MAX_TOTAL_POINTS = 10_000_000L
+    private const val MAX_IMAGES = 10_000
+    private const val MAX_TEXT_BLOCKS = 100_000
+
     private fun decompressStrokesNative(compressedBytes: ByteArray, version: Int): ArrayList<Stroke>? {
         if (!NativeStrokeTessellator.isAvailable) return null
         val unpacked = NativeStrokeTessellator.nativeDecompressStrokesBlock(compressedBytes, version) ?: return null
         val buf = ByteBuffer.wrap(unpacked).order(ByteOrder.LITTLE_ENDIAN)
         if (buf.remaining() < 4) return null
         val strokeCount = buf.int
-        if (strokeCount < 0) return null
-        val strokes = ArrayList<Stroke>(strokeCount)
+        if (strokeCount < 0 || strokeCount > MAX_STROKES) return null
+        val strokes = ArrayList<Stroke>(strokeCount.coerceAtMost(4096))
 
         for (s in 0 until strokeCount) {
+            if (buf.remaining() < 4) return null
             val idLen = buf.int
+            if (idLen < 0 || idLen > buf.remaining()) return null
             val idBytes = ByteArray(idLen)
             buf.get(idBytes)
             val strokeId = String(idBytes, Charsets.UTF_8)
+            // toneId(4) + baseWidth(4) + colorRgb(8) + paletteIndex(4) + isInk(1) + isHighlighter(1) + pointCount(4) = 26
+            if (buf.remaining() < 26) return null
             val toneId = buf.int
             val tone = PencilTone.entries.find { it.id == toneId } ?: PencilTone.SOFT
             val baseWidth = buf.float
@@ -521,7 +571,9 @@ object BigNoteBinaryFormat {
             val isInk = buf.get().toInt() != 0
             val isHighlighter = buf.get().toInt() != 0
             val pointCount = buf.int
-            val points = ArrayList<StrokePoint>(pointCount)
+            if (pointCount < 0 || pointCount > MAX_POINTS_PER_STROKE) return null
+            if (pointCount.toLong() * 32L > buf.remaining().toLong()) return null
+            val points = ArrayList<StrokePoint>(pointCount.coerceAtMost(4096))
 
             for (p in 0 until pointCount) {
                 val x = buf.float

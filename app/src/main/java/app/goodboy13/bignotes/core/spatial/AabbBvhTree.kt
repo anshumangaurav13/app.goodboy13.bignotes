@@ -53,7 +53,7 @@ class BvhNode(
  * - O(N log N) optimal bulk-loading (median split along max-variance axis).
  * - O(log N) circle and box queries with pre-allocated traversal stacks (zero GC churn).
  */
-class AabbBvhTree(initialCapacity: Int = 512) {
+class AabbBvhTree(initialCapacity: Int = 512) : AutoCloseable {
 
     private var nativeHandle: Long = if (NativeStrokeTessellator.isAvailable) {
         NativeStrokeTessellator.nativeBvhCreate(initialCapacity)
@@ -87,12 +87,17 @@ class AabbBvhTree(initialCapacity: Int = 512) {
     }
 
     @Synchronized
-    protected fun finalize() {
+    override fun close() {
         val handle = nativeHandle
         if (handle != 0L) {
             nativeHandle = 0L
             NativeStrokeTessellator.nativeBvhDestroy(handle)
         }
+    }
+
+    @Suppress("removal")
+    protected fun finalize() {
+        close()
     }
 
     private fun fillProbe8(stroke: Stroke, out: FloatArray, offset: Int = 0) {
