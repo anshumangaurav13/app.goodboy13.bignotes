@@ -102,7 +102,7 @@ void main() {
         if (cached != null && cached != 0) return cached
 
         val mediaDir = File(context.filesDir, "bignotes_media")
-        val file = File(mediaDir, fileName)
+        val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, fileName) ?: return 0
         if (!file.exists()) return 0
 
         val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return 0

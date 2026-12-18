@@ -385,7 +385,7 @@ object PdfExporter {
         val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
         for (img in images.sortedBy { it.zIndex }) {
-            val file = File(mediaDir, img.localFileName)
+            val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, img.localFileName) ?: continue
             if (!file.exists()) continue
             val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
 

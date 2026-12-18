@@ -103,6 +103,14 @@ import app.goodboy13.bignotes.core.math.spatial.SpatialMathParser
 
 const val CANONICAL_PAGE_WIDTH = 1200f
 
+private data class SaveSnapshot(
+    val note: NoteItem,
+    val strokes: List<Stroke>,
+    val images: List<CanvasImage>,
+    val zoom: Float,
+    val scrollY: Float
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -434,8 +442,10 @@ fun BigNotesMainScreen(
     val noteImages = remember { mutableStateMapOf<String, List<CanvasImage>>() }
     var selectedCanvasImage by remember { mutableStateOf<CanvasImage?>(null) }
 
-    // Offline Handwriting Recognition & Search Manager
-    val handwritingSearchManager = remember { HandwritingSearchManager(context) }
+    // Offline Handwriting Recognition & Search Manager (shares NoteStorageManager to prevent split caches/races)
+    val handwritingSearchManager = remember(noteStorageManager) {
+        HandwritingSearchManager(context, noteStorageManager = noteStorageManager)
+    }
     DisposableEffect(Unit) {
         onDispose {
             handwritingSearchManager.close()
@@ -490,19 +500,54 @@ fun BigNotesMainScreen(
         }
     }
 
+    val pendingSaveSnapshots = remember { java.util.concurrent.ConcurrentHashMap<String, SaveSnapshot>() }
+
+    val captureSaveSnapshot: (String) -> SaveSnapshot? = { targetId ->
+        val note = allNotes.find { it.id == targetId }
+        if (note == null) {
+            null
+        } else {
+            val isActive = activeCanvasNote?.id == targetId
+            val v = if (isActive) canvasView else null
+            val strokes = v?.renderer?.getCommittedStrokes() ?: noteStrokes[targetId] ?: emptyList()
+            val images = v?.getImages() ?: noteImages[targetId] ?: emptyList()
+            val panY = v?.renderer?.panY ?: 0f
+            val zoom = if (isActive) zoomScale else 1f
+            if (v != null) {
+                noteStrokes[targetId] = strokes
+                noteImages[targetId] = images
+            }
+            SaveSnapshot(
+                note = note.copy(updatedAt = System.currentTimeMillis()),
+                strokes = strokes,
+                images = images,
+                zoom = zoom,
+                scrollY = panY
+            ).also { pendingSaveSnapshots[targetId] = it }
+        }
+    }
+
     val performSaveNote: suspend (String) -> Unit = { nId ->
-        val note = allNotes.find { it.id == nId }
-        if (note != null) {
-            val strokesToSave = noteStrokes[nId] ?: emptyList()
-            val imagesToSave = canvasView?.getImages() ?: noteImages[nId] ?: emptyList()
-            val currentPanY = canvasView?.renderer?.panY ?: 0f
-            val now = System.currentTimeMillis()
-            val updatedNote = note.copy(updatedAt = now)
+        val snapshot = pendingSaveSnapshots.remove(nId) ?: captureSaveSnapshot(nId)?.also {
+            pendingSaveSnapshots.remove(nId)
+        }
+        if (snapshot != null) {
+            val latestNote = allNotes.find { it.id == nId }
+            val updatedNote = snapshot.note.copy(
+                title = latestNote?.title ?: snapshot.note.title,
+                folderId = latestNote?.folderId ?: snapshot.note.folderId
+            )
             allNotes = allNotes.map { if (it.id == nId) updatedNote else it }
             withContext(Dispatchers.IO) {
-                noteStorageManager.saveNote(updatedNote, strokesToSave, zoomScale, scrollY = currentPanY, images = imagesToSave)
+                noteStorageManager.saveNote(
+                    updatedNote,
+                    snapshot.strokes,
+                    snapshot.zoom,
+                    scrollY = snapshot.scrollY,
+                    images = snapshot.images
+                )
             }
-            handwritingSearchManager.indexNoteAsync(nId, updatedNote.folderId, strokesToSave)
+            handwritingSearchManager.indexNoteAsync(nId, updatedNote.folderId, snapshot.strokes)
             hasUnsavedChangesSinceLastSnapshot = true
         }
     }
@@ -518,11 +563,17 @@ fun BigNotesMainScreen(
     val scheduleDebouncedSave: () -> Unit = {
         val currentId = activeCanvasNote?.id
         if (currentId != null) {
+            captureSaveSnapshot(currentId)
             autoSaveCoordinator.markDirty(currentId)
         }
     }
 
     val flushSaveNow: (String?) -> Unit = { targetId ->
+        if (targetId != null) {
+            captureSaveSnapshot(targetId)
+        } else {
+            activeCanvasNote?.id?.let { captureSaveSnapshot(it) }
+        }
         autoSaveCoordinator.flushNow(targetId)
     }
 
@@ -590,6 +641,7 @@ fun BigNotesMainScreen(
             selectedNoteId?.let { currentId ->
                 canvasView?.let { v ->
                     noteStrokes[currentId] = v.renderer.getCommittedStrokes()
+                    noteImages[currentId] = v.getImages()
                 }
             }
             val activeFolderId = selectedFolderId ?: folders.firstOrNull()?.id
@@ -623,26 +675,30 @@ fun BigNotesMainScreen(
         if (uriStr != null) {
             val treeUri = Uri.parse(uriStr)
             isBackupInProgress = true
-            flushSaveNow(selectedNoteId)
-            coroutineScope.launch(Dispatchers.IO) {
-                val result = BackupManager.createSnapshot(
-                    context = context,
-                    treeUri = treeUri,
-                    folders = folders,
-                    notes = allNotes,
-                    storageManager = noteStorageManager,
-                    trigger = "Manual Backup"
-                )
-                withContext(Dispatchers.Main) {
-                    isBackupInProgress = false
-                    if (result.success) {
-                        hasUnsavedChangesSinceLastSnapshot = false
-                        val now = System.currentTimeMillis()
-                        lastBackupTimestamp = now
-                        prefs.edit().putLong("last_backup_timestamp", now).apply()
-                    }
-                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            val currentId = selectedNoteId
+            if (currentId != null) captureSaveSnapshot(currentId)
+            val foldersSnapshot = folders.toList()
+            val notesSnapshot = allNotes.toList()
+            coroutineScope.launch {
+                autoSaveCoordinator.flushAndAwait(currentId)
+                val result = withContext(Dispatchers.IO) {
+                    BackupManager.createSnapshot(
+                        context = context,
+                        treeUri = treeUri,
+                        folders = foldersSnapshot,
+                        notes = notesSnapshot,
+                        storageManager = noteStorageManager,
+                        trigger = "Manual Backup"
+                    )
                 }
+                isBackupInProgress = false
+                if (result.success) {
+                    hasUnsavedChangesSinceLastSnapshot = false
+                    val now = System.currentTimeMillis()
+                    lastBackupTimestamp = now
+                    prefs.edit().putLong("last_backup_timestamp", now).apply()
+                }
+                Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1132,14 +1188,19 @@ fun BigNotesMainScreen(
             noteTitle = currentNote?.title ?: if (canvasSession is CanvasSessionState.NoFolders) "Create folder first" else "No Note",
             onRenameCurrentNote = if (currentNote != null) {
                 { newTitle ->
+                    val targetId = currentNote.id
                     val now = System.currentTimeMillis()
                     val updated = currentNote.copy(title = newTitle, updatedAt = now)
+                    pendingSaveSnapshots[targetId]?.let { snap ->
+                        pendingSaveSnapshots[targetId] = snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                    }
                     allNotes = allNotes.map { note ->
-                        if (note.id == currentNote.id) updated else note
+                        if (note.id == targetId) updated else note
                     }
                     coroutineScope.launch(Dispatchers.IO) {
-                        noteStorageManager.saveNote(updated, noteStrokes[currentNote.id] ?: emptyList(), zoomScale, images = canvasView?.getImages() ?: noteImages[currentNote.id] ?: emptyList())
+                        noteStorageManager.renameNoteMetadata(targetId, newTitle, now)
                     }
+                    hasUnsavedChangesSinceLastSnapshot = true
                 }
             } else null,
             sidebarOffsetDp = animatedSidebarWidthDp,
@@ -1348,6 +1409,8 @@ fun BigNotesMainScreen(
                 onFolderDelete = { folderId ->
                     val notesToDelete = allNotes.filter { it.folderId == folderId }
                     notesToDelete.forEach {
+                        autoSaveCoordinator.cancel(it.id)
+                        pendingSaveSnapshots.remove(it.id)
                         noteStrokes.remove(it.id)
                         noteImages.remove(it.id)
                         noteStorageManager.deleteNote(it.id)
@@ -1392,6 +1455,8 @@ fun BigNotesMainScreen(
                     }
                 },
                 onNoteDelete = { noteId ->
+                    autoSaveCoordinator.cancel(noteId)
+                    pendingSaveSnapshots.remove(noteId)
                     noteStrokes.remove(noteId)
                     noteImages.remove(noteId)
                     noteStorageManager.deleteNote(noteId)
@@ -1415,14 +1480,14 @@ fun BigNotesMainScreen(
                 },
                 onNoteRename = { noteId, newTitle ->
                     val now = System.currentTimeMillis()
+                    pendingSaveSnapshots[noteId]?.let { snap ->
+                        pendingSaveSnapshots[noteId] = snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                    }
                     allNotes = allNotes.map { note ->
-                        if (note.id == noteId) {
-                            val updated = note.copy(title = newTitle, updatedAt = now)
-                            coroutineScope.launch(Dispatchers.IO) {
-                                noteStorageManager.saveNote(updated, noteStrokes[noteId] ?: emptyList(), zoomScale)
-                            }
-                            updated
-                        } else note
+                        if (note.id == noteId) note.copy(title = newTitle, updatedAt = now) else note
+                    }
+                    coroutineScope.launch(Dispatchers.IO) {
+                        noteStorageManager.renameNoteMetadata(noteId, newTitle, now)
                     }
                     hasUnsavedChangesSinceLastSnapshot = true
                 },

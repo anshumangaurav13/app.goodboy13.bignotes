@@ -7,28 +7,59 @@ import java.io.File
 
 class NoteStorageManager(private val context: Context) {
     private val cachedTextBlocks = java.util.concurrent.ConcurrentHashMap<String, List<RecognizedTextBlock>>()
+    private val noteLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private val indexLock = Any()
+    private val foldersLock = Any()
     @Volatile
     private var cachedNotesIndex: List<NoteItem>? = null
+
+    private fun lockForNote(noteId: String): Any = noteLocks.computeIfAbsent(noteId) { Any() }
 
     private val notesDir: File
         get() = File(context.filesDir, "bignotes").apply { if (!exists()) mkdirs() }
 
     fun getFileForNote(noteId: String): File {
-        return File(notesDir, "$noteId.bignote")
+        val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
+        return SafeStoragePaths.requireChildFile(notesDir, "$safeId.bignote", "noteId")
     }
 
     val mediaDir: File
         get() = File(context.filesDir, "bignotes_media").apply { if (!exists()) mkdirs() }
 
     fun getImageFile(fileName: String): File {
-        return File(mediaDir, fileName)
+        return SafeStoragePaths.requireChildFile(mediaDir, fileName, "imageFileName")
+    }
+
+    fun resolveImageFileOrNull(fileName: String): File? {
+        return SafeStoragePaths.resolveChildFile(mediaDir, fileName)
+    }
+
+    fun writeMediaBytes(fileName: String, bytes: ByteArray) {
+        val destFile = getImageFile(fileName)
+        SafeStoragePaths.atomicWriteBytes(destFile, bytes)
+    }
+
+    fun writeValidatedNoteBytes(noteId: String, bytes: ByteArray) {
+        val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
+        synchronized(lockForNote(safeId)) {
+            val file = getFileForNote(safeId)
+            SafeStoragePaths.atomicWriteBytes(file, bytes)
+            cachedTextBlocks.remove(safeId)
+        }
+    }
+
+    fun invalidateCachedTextBlocks(noteId: String) {
+        cachedTextBlocks.remove(noteId)
+    }
+
+    fun clearCachedTextBlocks() {
+        cachedTextBlocks.clear()
     }
 
     fun saveImageMedia(uri: android.net.Uri): Pair<String, Pair<Int, Int>>? {
         return try {
             val fileName = "img_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
-            val destFile = File(mediaDir, fileName)
+            val destFile = getImageFile(fileName)
 
             var rotation = 0
             try {
@@ -79,13 +110,14 @@ class NoteStorageManager(private val context: Context) {
                 rawBitmap
             }
 
-            destFile.outputStream().use { out ->
+            val wrote = SafeStoragePaths.atomicWriteStream(destFile) { out ->
                 finalBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
             }
             val finalW = finalBitmap.width
             val finalH = finalBitmap.height
             finalBitmap.recycle()
 
+            if (!wrote) return null
             Pair(fileName, Pair(finalW, finalH))
         } catch (e: Exception) {
             e.printStackTrace()
@@ -94,7 +126,7 @@ class NoteStorageManager(private val context: Context) {
     }
 
     fun deleteImageMedia(fileName: String): Boolean {
-        val file = File(mediaDir, fileName)
+        val file = SafeStoragePaths.resolveChildFile(mediaDir, fileName) ?: return false
         return if (file.exists()) file.delete() else false
     }
 
@@ -106,27 +138,33 @@ class NoteStorageManager(private val context: Context) {
         images: List<app.goodboy13.bignotes.core.model.CanvasImage> = emptyList(),
         textBlocks: List<RecognizedTextBlock> = emptyList()
     ): File {
-        val file = getFileForNote(note.id)
-        val finalBlocks = if (textBlocks.isNotEmpty()) {
-            textBlocks
-        } else {
-            cachedTextBlocks[note.id] ?: loadNote(note.id)?.textBlocks ?: emptyList()
+        val safeId = SafeStoragePaths.requireValidId(note.id, "noteId")
+        val updatedAt = if (note.updatedAt > 0L) note.updatedAt else System.currentTimeMillis()
+        val createdAt = if (note.createdAt > 0L) note.createdAt else System.currentTimeMillis()
+        val file = getFileForNote(safeId)
+
+        synchronized(lockForNote(safeId)) {
+            val finalBlocks = if (textBlocks.isNotEmpty()) {
+                textBlocks
+            } else {
+                cachedTextBlocks[safeId] ?: loadNoteUnlocked(safeId)?.textBlocks ?: emptyList()
+            }
+            val doc = BigNoteDocument(
+                noteId = safeId,
+                folderId = note.folderId,
+                title = note.title,
+                createdAt = createdAt,
+                updatedAt = updatedAt,
+                zoom = zoom,
+                scrollY = scrollY,
+                strokes = strokes,
+                images = images,
+                textBlocks = finalBlocks
+            )
+            val bytes = BigNoteBinaryFormat.serialize(doc)
+            SafeStoragePaths.atomicWriteBytes(file, bytes)
+            cachedTextBlocks[safeId] = finalBlocks
         }
-        cachedTextBlocks[note.id] = finalBlocks
-        val doc = BigNoteDocument(
-            noteId = note.id,
-            folderId = note.folderId,
-            title = note.title,
-            createdAt = if (note.createdAt > 0L) note.createdAt else System.currentTimeMillis(),
-            updatedAt = if (note.updatedAt > 0L) note.updatedAt else System.currentTimeMillis(),
-            zoom = zoom,
-            scrollY = scrollY,
-            strokes = strokes,
-            images = images,
-            textBlocks = finalBlocks
-        )
-        val bytes = BigNoteBinaryFormat.serialize(doc)
-        file.writeBytes(bytes)
 
         val count = strokes.size
         var maxY = 0f
@@ -140,25 +178,50 @@ class NoteStorageManager(private val context: Context) {
         val preview = if (count == 0) "Empty note" else "$count stroke${if (count == 1) "" else "s"}"
         val updatedItem = note.copy(
             previewText = preview,
-            updatedAt = doc.updatedAt,
+            updatedAt = updatedAt,
             maxY = maxY,
             strokeCount = count
         )
         synchronized(indexLock) {
-            val currentIndex = cachedNotesIndex ?: loadNotesIndex() ?: emptyList()
-            val nextIndex = if (currentIndex.any { it.id == note.id }) {
-                currentIndex.map { if (it.id == note.id) updatedItem else it }
+            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
+            val nextIndex = if (currentIndex.any { it.id == safeId }) {
+                currentIndex.map { if (it.id == safeId) updatedItem else it }
             } else {
                 currentIndex + updatedItem
             }
-            cachedNotesIndex = nextIndex
-            saveNotesIndex(nextIndex)
+            saveNotesIndexUnlocked(nextIndex)
         }
 
         return file
     }
 
-    fun loadNote(noteId: String): BigNoteDocument? {
+    /**
+     * Renames a note without clobbering strokes, embedded images, viewport, or cached text blocks.
+     * Safe for notes that have never been opened into memory.
+     */
+    fun renameNoteMetadata(noteId: String, newTitle: String, updatedAt: Long = System.currentTimeMillis()): NoteItem? {
+        val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
+        synchronized(lockForNote(safeId)) {
+            val file = getFileForNote(safeId)
+            if (file.exists()) {
+                val doc = loadNoteUnlocked(safeId) ?: return null
+                val updatedDoc = doc.copy(title = newTitle, updatedAt = updatedAt)
+                val bytes = BigNoteBinaryFormat.serialize(updatedDoc)
+                SafeStoragePaths.atomicWriteBytes(file, bytes)
+                cachedTextBlocks[safeId] = updatedDoc.textBlocks
+            }
+        }
+        return synchronized(indexLock) {
+            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
+            val existing = currentIndex.find { it.id == safeId } ?: return@synchronized null
+            val updatedItem = existing.copy(title = newTitle, updatedAt = updatedAt)
+            val nextIndex = currentIndex.map { if (it.id == safeId) updatedItem else it }
+            saveNotesIndexUnlocked(nextIndex)
+            updatedItem
+        }
+    }
+
+    private fun loadNoteUnlocked(noteId: String): BigNoteDocument? {
         val file = getFileForNote(noteId)
         if (!file.exists()) return null
         return try {
@@ -172,38 +235,51 @@ class NoteStorageManager(private val context: Context) {
         }
     }
 
+    fun loadNote(noteId: String): BigNoteDocument? {
+        if (!SafeStoragePaths.isValidId(noteId)) return null
+        return synchronized(lockForNote(noteId)) {
+            loadNoteUnlocked(noteId)
+        }
+    }
+
     fun updateNoteTextBlocks(noteId: String, textBlocks: List<RecognizedTextBlock>): Boolean {
-        val cached = cachedTextBlocks[noteId]
-        if (cached != null && cached == textBlocks) return true
-        val file = getFileForNote(noteId)
-        if (!file.exists()) return false
-        return try {
-            val doc = loadNote(noteId) ?: return false
-            if (doc.textBlocks == textBlocks) {
+        if (!SafeStoragePaths.isValidId(noteId)) return false
+        return synchronized(lockForNote(noteId)) {
+            val cached = cachedTextBlocks[noteId]
+            if (cached != null && cached == textBlocks) return@synchronized true
+            val file = getFileForNote(noteId)
+            if (!file.exists()) return@synchronized false
+            try {
+                val doc = loadNoteUnlocked(noteId) ?: return@synchronized false
+                if (doc.textBlocks == textBlocks) {
+                    cachedTextBlocks[noteId] = textBlocks
+                    return@synchronized true
+                }
+                val updated = doc.copy(textBlocks = textBlocks)
+                val bytes = BigNoteBinaryFormat.serialize(updated)
+                SafeStoragePaths.atomicWriteBytes(file, bytes)
                 cachedTextBlocks[noteId] = textBlocks
-                return true
+                true
+            } catch (e: Exception) {
+                e.printStackTrace()
+                false
             }
-            val updated = doc.copy(textBlocks = textBlocks)
-            val bytes = BigNoteBinaryFormat.serialize(updated)
-            file.writeBytes(bytes)
-            cachedTextBlocks[noteId] = textBlocks
-            true
-        } catch (e: Exception) {
-            e.printStackTrace()
-            false
         }
     }
 
     fun deleteNote(noteId: String): Boolean {
-        val file = getFileForNote(noteId)
-        val deleted = if (file.exists()) file.delete() else true
-        cachedTextBlocks.remove(noteId)
+        if (!SafeStoragePaths.isValidId(noteId)) return false
+        val deleted = synchronized(lockForNote(noteId)) {
+            val file = getFileForNote(noteId)
+            val result = if (file.exists()) file.delete() else true
+            cachedTextBlocks.remove(noteId)
+            result
+        }
         synchronized(indexLock) {
-            val currentIndex = cachedNotesIndex ?: loadNotesIndex()
+            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked()
             if (currentIndex != null) {
                 val updated = currentIndex.filter { it.id != noteId }
-                cachedNotesIndex = updated
-                saveNotesIndex(updated)
+                saveNotesIndexUnlocked(updated)
             }
         }
         return deleted
@@ -227,9 +303,8 @@ class NoteStorageManager(private val context: Context) {
         }
     }
 
-    fun saveNotesIndex(notes: List<NoteItem>) {
-        cachedNotesIndex = notes
-        try {
+    private fun saveNotesIndexUnlocked(notes: List<NoteItem>): Boolean {
+        return try {
             val jsonArray = org.json.JSONArray()
             for (n in notes) {
                 val obj = org.json.JSONObject()
@@ -244,13 +319,22 @@ class NoteStorageManager(private val context: Context) {
                 jsonArray.put(obj)
             }
             val indexFile = File(context.filesDir, "notes_index.json")
-            indexFile.writeText(jsonArray.toString())
+            SafeStoragePaths.atomicWriteText(indexFile, jsonArray.toString())
+            cachedNotesIndex = notes
+            true
         } catch (e: Exception) {
             e.printStackTrace()
+            false
         }
     }
 
-    fun loadNotesIndex(): List<NoteItem>? {
+    fun saveNotesIndex(notes: List<NoteItem>): Boolean {
+        return synchronized(indexLock) {
+            saveNotesIndexUnlocked(notes)
+        }
+    }
+
+    private fun loadNotesIndexUnlocked(): List<NoteItem>? {
         val indexFile = File(context.filesDir, "notes_index.json")
         if (!indexFile.exists()) return null
         return try {
@@ -277,6 +361,12 @@ class NoteStorageManager(private val context: Context) {
         } catch (e: Exception) {
             e.printStackTrace()
             null
+        }
+    }
+
+    fun loadNotesIndex(): List<NoteItem>? {
+        return synchronized(indexLock) {
+            loadNotesIndexUnlocked()
         }
     }
 
@@ -368,45 +458,51 @@ class NoteStorageManager(private val context: Context) {
         return reconciled
     }
 
-    fun saveFolders(folders: List<app.goodboy13.bignotes.ui.model.FolderItem>) {
-        try {
-            val jsonArray = org.json.JSONArray()
-            for (f in folders) {
-                val obj = org.json.JSONObject()
-                obj.put("id", f.id)
-                obj.put("name", f.name)
-                obj.put("createdAt", f.createdAt)
-                jsonArray.put(obj)
+    fun saveFolders(folders: List<app.goodboy13.bignotes.ui.model.FolderItem>): Boolean {
+        return synchronized(foldersLock) {
+            try {
+                val jsonArray = org.json.JSONArray()
+                for (f in folders) {
+                    val obj = org.json.JSONObject()
+                    obj.put("id", f.id)
+                    obj.put("name", f.name)
+                    obj.put("createdAt", f.createdAt)
+                    jsonArray.put(obj)
+                }
+                val foldersFile = File(context.filesDir, "folders.json")
+                SafeStoragePaths.atomicWriteText(foldersFile, jsonArray.toString())
+                true
+            } catch (e: Exception) {
+                e.printStackTrace()
+                false
             }
-            val foldersFile = File(context.filesDir, "folders.json")
-            foldersFile.writeText(jsonArray.toString())
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
     }
 
     fun loadFolders(): List<app.goodboy13.bignotes.ui.model.FolderItem>? {
-        val foldersFile = File(context.filesDir, "folders.json")
-        if (!foldersFile.exists()) return null
-        return try {
-            val text = foldersFile.readText()
-            val jsonArray = org.json.JSONArray(text)
-            val list = mutableListOf<app.goodboy13.bignotes.ui.model.FolderItem>()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.getJSONObject(i)
-                list.add(
-                    app.goodboy13.bignotes.ui.model.FolderItem(
-                        id = obj.getString("id"),
-                        name = obj.getString("name"),
-                        noteCount = 0,
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+        return synchronized(foldersLock) {
+            val foldersFile = File(context.filesDir, "folders.json")
+            if (!foldersFile.exists()) return@synchronized null
+            try {
+                val text = foldersFile.readText()
+                val jsonArray = org.json.JSONArray(text)
+                val list = mutableListOf<app.goodboy13.bignotes.ui.model.FolderItem>()
+                for (i in 0 until jsonArray.length()) {
+                    val obj = jsonArray.getJSONObject(i)
+                    list.add(
+                        app.goodboy13.bignotes.ui.model.FolderItem(
+                            id = obj.getString("id"),
+                            name = obj.getString("name"),
+                            noteCount = 0,
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
                     )
-                )
+                }
+                list
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
             }
-            list
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
         }
     }
 
