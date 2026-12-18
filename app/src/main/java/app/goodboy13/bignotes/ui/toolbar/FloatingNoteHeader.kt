@@ -1,29 +1,45 @@
 package app.goodboy13.bignotes.ui.toolbar
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
-import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.goodboy13.bignotes.ui.components.AppleGlassSurface
 import app.goodboy13.bignotes.ui.components.InPlaceRenameField
+import app.goodboy13.bignotes.ui.theme.AppleColors
+import app.goodboy13.bignotes.ui.theme.BigNotesMotion
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
+import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
+import app.goodboy13.bignotes.ui.theme.tactileScale
 
 /**
- * Minimal, translucent floating header chip (Option A).
- * Anchored at the top-left, hosting sidebar navigation toggle,
- * breadcrumb note title (with in-place rename), and quick export.
+ * Pure Apple frosted floating header pill.
+ * Anchored at the top-left, hosting sidebar navigation toggle and
+ * breadcrumb note title (with in-place rename).
  */
 @Composable
 fun FloatingNoteHeader(
@@ -32,19 +48,22 @@ fun FloatingNoteHeader(
     folderTitle: String,
     noteTitle: String,
     onRenameCurrentNote: ((String) -> Unit)? = null,
-    onExportNote: (() -> Unit)? = null,
     sidebarOffsetDp: Dp = 0.dp,
     statusBarHeightDp: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     var isEditingTitle by remember { mutableStateOf(false) }
+    val isDark = LocalIsDarkTheme.current
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)),
-        shadowElevation = 3.dp,
-        tonalElevation = 1.dp,
+    val sidebarInteraction = remember { MutableInteractionSource() }
+    val isSidebarPressed by sidebarInteraction.collectIsPressedAsState()
+
+    AppleGlassSurface(
+        shape = CircleShape,
+        elevation = 6.dp,
+        alpha = 0.90f,
         modifier = modifier
             .padding(
                 start = sidebarOffsetDp + 12.dp,
@@ -53,22 +72,56 @@ fun FloatingNoteHeader(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
         ) {
-            // 1. Sidebar Toggle / Navigation Button
-            IconButton(
-                onClick = onToggleSidebar,
-                modifier = Modifier.size(32.dp)
+            // 1. Sidebar Toggle Button
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .tactileScale(
+                        isPressed = isSidebarPressed,
+                        pressedScale = 0.88f,
+                        reducedMotion = reducedMotion
+                    )
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = sidebarInteraction,
+                        indication = null
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSidebar()
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isSidebarVisible) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Default.Menu,
-                    contentDescription = if (isSidebarVisible) "Hide Sidebar" else "Show Sidebar",
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                    modifier = Modifier.size(19.dp)
-                )
+                AnimatedContent(
+                    targetState = isSidebarVisible,
+                    transitionSpec = {
+                        (fadeIn(BigNotesMotion.enterTween(160, reducedMotion)) +
+                            scaleIn(initialScale = 0.82f, animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion)))
+                            .togetherWith(
+                                fadeOut(BigNotesMotion.exitTween(110, reducedMotion)) +
+                                    scaleOut(targetScale = 0.82f, animationSpec = BigNotesMotion.exitTween(110, reducedMotion))
+                            )
+                    },
+                    label = "headerSidebarIcon"
+                ) { visible ->
+                    Icon(
+                        imageVector = if (visible) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Default.Menu,
+                        contentDescription = if (visible) "Hide Sidebar" else "Show Sidebar",
+                        tint = AppleColors.systemBlue(isDark),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .width(0.75.dp)
+                    .height(16.dp)
+                    .background(AppleColors.separator(isDark))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
 
             // 2. Folder / Note Title Breadcrumb
             if (isEditingTitle && onRenameCurrentNote != null) {
@@ -78,11 +131,11 @@ fun FloatingNoteHeader(
                 ) {
                     Text(
                         text = "$folderTitle / ",
-                        style = MaterialTheme.typography.bodyMedium.copy(
+                        style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Normal,
                             fontSize = 13.5.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     InPlaceRenameField(
                         initialText = noteTitle,
@@ -92,8 +145,8 @@ fun FloatingNoteHeader(
                         },
                         onCancel = { isEditingTitle = false },
                         modifier = Modifier.widthIn(min = 90.dp, max = 200.dp),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Bold,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp
                         )
                     )
@@ -101,7 +154,7 @@ fun FloatingNoteHeader(
             } else {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .then(
                             if (onRenameCurrentNote != null) {
                                 Modifier.clickable { isEditingTitle = true }
@@ -112,36 +165,22 @@ fun FloatingNoteHeader(
                 ) {
                     Text(
                         text = "$folderTitle / ",
-                        style = MaterialTheme.typography.bodyMedium.copy(
+                        style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Normal,
                             fontSize = 13.5.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = noteTitle,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (onExportNote != null) {
-                    Spacer(modifier = Modifier.width(2.dp))
-                    IconButton(
-                        onClick = onExportNote,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.IosShare,
-                            contentDescription = "Export Note",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
                 }
             }
         }

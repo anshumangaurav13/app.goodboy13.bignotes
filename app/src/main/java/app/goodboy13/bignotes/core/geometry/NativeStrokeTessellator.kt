@@ -102,4 +102,149 @@ object NativeStrokeTessellator {
         probes: FloatArray,
         candidateCount: Int
     ): IntArray?
+
+    @JvmStatic
+    external fun nativeGeneratePaperNoise(
+        outDirectBuffer: java.nio.ByteBuffer,
+        isMultiScaleRg: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeGeneratePaperNoiseBytes(
+        isMultiScaleRg: Boolean
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeRdpSimplify(
+        xyArray: FloatArray,
+        pointCount: Int,
+        epsilon: Float
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeRecognizeShape(
+        xyArray: FloatArray,
+        pointCount: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeStabilizerStart(
+        fstate: FloatArray,
+        lstate: LongArray,
+        x: Float,
+        y: Float,
+        pressure: Float,
+        timeNanos: Long,
+        tilt: Float,
+        orientation: Float,
+        speed: Float,
+        outPt: FloatArray
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeStabilizerUpdate(
+        fstate: FloatArray,
+        lstate: LongArray,
+        enabled: Boolean,
+        level: Float,
+        rawX: Float,
+        rawY: Float,
+        rawPressure: Float,
+        timeNanos: Long,
+        rawTilt: Float,
+        rawOrientation: Float,
+        rawSpeed: Float,
+        outPt: FloatArray
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeStabilizerFinish(
+        fstate: FloatArray,
+        lstate: LongArray,
+        enabled: Boolean,
+        level: Float,
+        rawX: Float,
+        rawY: Float,
+        rawPressure: Float,
+        timeNanos: Long,
+        rawTilt: Float,
+        rawOrientation: Float,
+        rawSpeed: Float,
+        outPts: FloatArray,
+        outNanos: LongArray
+    ): Int
+
+    @JvmStatic
+    external fun nativeBvhCreate(initialCapacity: Int): Long
+
+    @JvmStatic
+    external fun nativeBvhDestroy(handle: Long)
+
+    @JvmStatic
+    external fun nativeBvhClear(handle: Long)
+
+    @JvmStatic
+    external fun nativeBvhInsert(
+        handle: Long,
+        slotId: Int,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        probe8: FloatArray
+    )
+
+    @JvmStatic
+    external fun nativeBvhRemove(handle: Long, slotId: Int)
+
+    @JvmStatic
+    external fun nativeBvhRebuild(
+        handle: Long,
+        slotIds: IntArray,
+        bounds: FloatArray,
+        probes: FloatArray,
+        count: Int
+    )
+
+    @JvmStatic
+    external fun nativeBvhQueryCircle(
+        handle: Long,
+        cx: Float,
+        cy: Float,
+        radius: Float
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeBvhQueryRect(
+        handle: Long,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeBvhQueryPolygon(
+        handle: Long,
+        polyXy: FloatArray,
+        vertCount: Int
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeCompressStrokesV6(
+        strokeCount: Int,
+        idUtf8: ByteArray,
+        idLens: IntArray,
+        metaInts: IntArray,
+        baseWidths: FloatArray,
+        colorRgbs: LongArray,
+        pointFloats: FloatArray,
+        pointTimes: LongArray
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeDecompressStrokesBlock(
+        compressed: ByteArray,
+        version: Int
+    ): ByteArray?
 }

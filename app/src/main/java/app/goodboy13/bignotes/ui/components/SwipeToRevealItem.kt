@@ -62,9 +62,10 @@ fun SwipeToRevealItem(
     modifier: Modifier = Modifier,
     onActionRight: (() -> Unit)? = null,
     actionRightIcon: ImageVector = Icons.Default.Share,
-    actionRightColor: Color = Color(0xFF0284C7),
+    actionRightColor: Color = Color(0xFF007AFF),
     revealWidthDp: Int = 48,
-    shape: RoundedCornerShape = RoundedCornerShape(6.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(10.dp),
+    foregroundColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -140,7 +141,7 @@ fun SwipeToRevealItem(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(Color(0xFFE53935).copy(alpha = bgAlpha))
+                    .background(Color(0xFFFF3B30).copy(alpha = bgAlpha))
                     .clickable {
                         if (revealState !is SwipeRevealState.ConfirmingDelete) {
                             // First tap: start calm breathing pulse for 3 seconds to await confirmation
@@ -211,10 +212,10 @@ fun SwipeToRevealItem(
             }
         }
 
-        // Foreground content with solid surface background
+        // Foreground content with clean surface background
         Surface(
             shape = shape,
-            color = MaterialTheme.colorScheme.surface,
+            color = foregroundColor,
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }

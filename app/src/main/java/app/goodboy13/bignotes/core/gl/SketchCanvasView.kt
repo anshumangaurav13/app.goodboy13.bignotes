@@ -838,7 +838,38 @@ class SketchCanvasView @JvmOverloads constructor(
         }
     }
 
+    override fun setEnabled(enabled: Boolean) {
+        val wasEnabled = isEnabled
+        super.setEnabled(enabled)
+        if (wasEnabled && !enabled) {
+            resetInteractionStateOnDisable()
+        }
+    }
+
+    private fun resetInteractionStateOnDisable() {
+        longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
+        longPressRunnable = null
+        cancelHoldToEraseTimer()
+        cancelShapeSnapTimer()
+        activeStrokePoints.clear()
+        liveSegmentGenerator = null
+        clearSelection()
+        touchState = CanvasTouchState.Idle
+        onEraserReticleChanged?.invoke(0f, 0f, 0f, eraserMode, false)
+        onHoverReticleChanged?.invoke(0f, 0f, 0f, activeTool, false, false)
+        onColorPickerReticleChanged?.invoke(0f, 0f, 0L, false)
+        frontBufferedRenderer?.renderFrontBufferedLayer(
+            FrontBufferPacket(dabs = emptyList(), clearBeforeDraw = true)
+        )
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) {
+            if (touchState !is CanvasTouchState.Idle) {
+                resetInteractionStateOnDisable()
+            }
+            return false
+        }
         // COLOR PICKER / EYEDROPPER TOOL PIPELINE
         if (activeTool == ActiveTool.COLOR_PICKER) {
             val sx = event.x
@@ -1552,6 +1583,9 @@ class SketchCanvasView @JvmOverloads constructor(
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) {
+            return false
+        }
         val toolType = if (event.pointerCount > 0) event.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusOrMouse = toolType == MotionEvent.TOOL_TYPE_STYLUS ||
                 toolType == MotionEvent.TOOL_TYPE_ERASER ||

@@ -494,10 +494,102 @@ internal fun applyStrokeDynamicsProfile(
 
 object ShapeRecognizer {
 
+    private fun decodeNativeShape(encoded: FloatArray, points: List<StrokePoint>): RecognizedShape? {
+        if (encoded.isEmpty()) return null
+        return when (encoded[0].toInt()) {
+            0 -> if (encoded.size >= 6) {
+                RecognizedShape.Line(
+                    startX = encoded[1],
+                    startY = encoded[2],
+                    endX = encoded[3],
+                    endY = encoded[4],
+                    isSnappedToAngle = encoded[5] >= 0.5f
+                )
+            } else null
+            1 -> if (encoded.size >= 6) {
+                RecognizedShape.Arrow(
+                    startX = encoded[1],
+                    startY = encoded[2],
+                    tipX = encoded[3],
+                    tipY = encoded[4],
+                    headLength = encoded[5]
+                )
+            } else null
+            2 -> if (encoded.size >= 6) {
+                RecognizedShape.Circle(
+                    centerX = encoded[1],
+                    centerY = encoded[2],
+                    radius = encoded[3],
+                    startAngleRadians = encoded[4],
+                    isClockwise = encoded[5] >= 0.5f
+                )
+            } else null
+            3 -> if (encoded.size >= 8) {
+                RecognizedShape.Ellipse(
+                    centerX = encoded[1],
+                    centerY = encoded[2],
+                    radiusX = encoded[3],
+                    radiusY = encoded[4],
+                    rotationRadians = encoded[5],
+                    startThetaRadians = encoded[6],
+                    isClockwise = encoded[7] >= 0.5f
+                )
+            } else null
+            4 -> if (encoded.size >= 7) {
+                RecognizedShape.Triangle(
+                    p0X = encoded[1],
+                    p0Y = encoded[2],
+                    p1X = encoded[3],
+                    p1Y = encoded[4],
+                    p2X = encoded[5],
+                    p2Y = encoded[6]
+                )
+            } else null
+            5 -> if (encoded.size >= 17) {
+                val cx = encoded[13]
+                val cy = encoded[14]
+                val pLast = points.last()
+                val ddx = pLast.x - cx
+                val ddy = pLast.y - cy
+                val dragDist = hypot(ddx, ddy).takeIf { it > 1e-2f }
+                val dragAngle = if (dragDist != null) atan2(ddy, ddx) else null
+                val snappedRot = encoded[10]
+                RecognizedShape.Rectangle(
+                    p0X = encoded[1], p0Y = encoded[2],
+                    p1X = encoded[3], p1Y = encoded[4],
+                    p2X = encoded[5], p2Y = encoded[6],
+                    p3X = encoded[7], p3Y = encoded[8],
+                    isSquare = encoded[9] >= 0.5f,
+                    rotationRadians = snappedRot,
+                    baseWidth = encoded[11],
+                    baseHeight = encoded[12],
+                    centerX = cx,
+                    centerY = cy,
+                    initialDragAngle = dragAngle,
+                    initialDragDist = dragDist,
+                    initialRotation = snappedRot,
+                    isClockwise = encoded[15] >= 0.5f,
+                    startCornerIndex = encoded[16].toInt().coerceIn(0, 3)
+                )
+            } else null
+            else -> null
+        }
+    }
+
     fun recognize(points: List<StrokePoint>): RecognizedShape? {
         if (points.size < 6) return null
 
         val n = points.size
+        if (NativeStrokeTessellator.isAvailable) {
+            val xy = FloatArray(n * 2)
+            for (i in 0 until n) {
+                val pt = points[i]
+                xy[i * 2] = pt.x
+                xy[i * 2 + 1] = pt.y
+            }
+            val encoded = NativeStrokeTessellator.nativeRecognizeShape(xy, n) ?: return null
+            return decodeNativeShape(encoded, points)
+        }
         var arcLength = 0f
         for (i in 0 until n - 1) {
             arcLength += hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y)

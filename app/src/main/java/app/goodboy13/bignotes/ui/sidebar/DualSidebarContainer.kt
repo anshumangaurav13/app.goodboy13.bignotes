@@ -1,15 +1,17 @@
 package app.goodboy13.bignotes.ui.sidebar
 
 import android.content.res.Configuration
-import androidx.compose.animation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -18,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import app.goodboy13.bignotes.ui.model.FolderItem
 import app.goodboy13.bignotes.ui.model.NoteItem
 import app.goodboy13.bignotes.ui.model.NoteSortOrder
+import app.goodboy13.bignotes.ui.theme.AppleColors
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import kotlin.math.roundToInt
 
 object SidebarLayoutDefaults {
@@ -72,6 +76,7 @@ fun DualSidebarContainer(
 ) {
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
+    val isDark = LocalIsDarkTheme.current
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
     val screenWidth = configuration.screenWidthDp
 
@@ -79,21 +84,26 @@ fun DualSidebarContainer(
     val noteWidth = SidebarLayoutDefaults.noteWidth(screenWidth, isPortrait)
     val clampedFoldersProgress = foldersProgress.coerceIn(0f, 1f)
     val containerShape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)
+    val shadowColor = if (isDark) Color.Black.copy(alpha = 0.6f) else Color(0xFF1C1C1E).copy(alpha = 0.14f)
 
-    Surface(
+    Box(
         modifier = modifier
-            .fillMaxHeight(),
-        shape = containerShape,
-        shadowElevation = 8.dp,
-        tonalElevation = 2.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-        color = MaterialTheme.colorScheme.surface
+            .fillMaxHeight()
+            .shadow(
+                elevation = 12.dp,
+                shape = containerShape,
+                ambientColor = shadowColor,
+                spotColor = shadowColor
+            )
+            .clip(containerShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(0.75.dp, AppleColors.separator(isDark), containerShape)
     ) {
         Row(
             modifier = Modifier.fillMaxHeight()
         ) {
             if (clampedFoldersProgress > 0.001f) {
-                val dividerWidth = 0.5.dp
+                val dividerWidth = 0.75.dp
                 val fullFolderPaneWidth = folderWidth + dividerWidth
                 val fullFolderPanePx = with(density) { fullFolderPaneWidth.toPx() }
                 Box(
@@ -131,10 +141,12 @@ fun DualSidebarContainer(
                                 .fillMaxHeight()
                         )
 
-                        // Vertical divider between Folders and Notes
-                        VerticalDivider(
-                            thickness = dividerWidth,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                        // Hairline vertical divider between Folders and Notes
+                        Box(
+                            modifier = Modifier
+                                .width(dividerWidth)
+                                .fillMaxHeight()
+                                .background(AppleColors.separator(isDark))
                         )
                     }
                 }

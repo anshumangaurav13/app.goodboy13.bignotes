@@ -571,12 +571,10 @@ fun ImageManipulationOverlay(
         val clampedXDp = pillXDp.coerceIn(minXDp, maxOf(minXDp, maxXDp))
         val clampedYDp = pillYDp.coerceIn(12.dp, (screenConfig.screenHeightDp - 60).dp)
 
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp),
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
+            shape = CircleShape,
+            elevation = 8.dp,
+            alpha = 0.93f,
             modifier = Modifier
                 .offset(x = clampedXDp, y = clampedYDp)
                 .height(pillHeightDp)
@@ -584,7 +582,9 @@ fun ImageManipulationOverlay(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(horizontal = 8.dp)
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 8.dp)
             ) {
                 if (!isCropMode) {
                     // Crop Button

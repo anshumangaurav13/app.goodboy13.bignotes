@@ -65,10 +65,12 @@ import app.goodboy13.bignotes.core.model.Stroke
 import app.goodboy13.bignotes.core.model.GridConfig
 import app.goodboy13.bignotes.core.model.GridStyle
 import app.goodboy13.bignotes.ui.canvas.BigNotesCanvasView
+import app.goodboy13.bignotes.ui.model.CanvasSessionState
 import app.goodboy13.bignotes.ui.model.FolderItem
 import app.goodboy13.bignotes.ui.model.MockData
 import app.goodboy13.bignotes.ui.model.NoteItem
 import app.goodboy13.bignotes.ui.model.NoteSortOrder
+import app.goodboy13.bignotes.ui.model.WorkspaceSessionResolver
 import app.goodboy13.bignotes.ui.model.sortedWithOrder
 import app.goodboy13.bignotes.ui.settings.SettingsDialog
 import app.goodboy13.bignotes.ui.settings.SettingsCategory
@@ -343,7 +345,8 @@ fun BigNotesMainScreen(
         prefs.getString("last_opened_note_id", null)
     }
     val initialSelectedNote = remember {
-        initialNotes.find { it.id == lastOpenedNoteId } ?: initialNotes.firstOrNull()
+        val candidate = initialNotes.find { it.id == lastOpenedNoteId } ?: initialNotes.firstOrNull()
+        if (candidate != null && initialFolders.any { it.id == candidate.folderId }) candidate else null
     }
     val computedInitialFolders = remember {
         initialFolders.map { f ->
@@ -356,6 +359,18 @@ fun BigNotesMainScreen(
     var selectedFolderId by remember { mutableStateOf<String?>(initialSelectedNote?.folderId ?: initialFolders.firstOrNull()?.id) }
     var allNotes by remember { mutableStateOf(initialNotes) }
     var selectedNoteId by remember { mutableStateOf<String?>(initialSelectedNote?.id) }
+
+    val canvasSession = remember(folders, allNotes, selectedFolderId, selectedNoteId) {
+        WorkspaceSessionResolver.resolve(
+            folders = folders,
+            notes = allNotes,
+            requestedFolderId = selectedFolderId,
+            requestedNoteId = selectedNoteId
+        )
+    }
+    val isCanvasEnabled = canvasSession.isCanvasEnabled
+    val activeCanvasFolder = canvasSession.activeFolder
+    val activeCanvasNote = canvasSession.activeNote
 
     // Canvas Engine State
     var canvasView by remember { mutableStateOf<SketchCanvasView?>(null) }
@@ -378,17 +393,10 @@ fun BigNotesMainScreen(
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
-    val initialColorIndex = remember { prefs.getInt("selected_color_idx", 0) }
+    val initialColorIndex = remember { prefs.getInt("selected_color_idx", 0).coerceIn(0, 5) }
     var selectedColorIndex by remember { mutableIntStateOf(initialColorIndex) }
-    val initialHlColorIndex = remember { prefs.getInt("selected_highlighter_color_idx", 0) }
+    val initialHlColorIndex = remember { prefs.getInt("selected_highlighter_color_idx", 0).coerceIn(0, 2) }
     var selectedHighlighterColorIndex by remember { mutableIntStateOf(initialHlColorIndex) }
-    var customInkColorRgb by remember {
-        mutableLongStateOf(prefs.getLong("custom_ink_color_rgb", InkPalette.DEFAULT_CUSTOM_INK_RGB))
-    }
-    var customHighlighterColorRgb by remember {
-        mutableLongStateOf(prefs.getLong("custom_highlighter_color_rgb", InkPalette.DEFAULT_CUSTOM_HIGHLIGHTER_RGB))
-    }
-    var toolBeforeEyedropper by remember { mutableStateOf(ActiveTool.FOUNTAIN_PEN) }
     var prevIsDark by remember { mutableStateOf(themeConfig.isDark) }
 
     val savedPressureCp1x = remember { prefs.getFloat("pressure_cp1x", PressureCurveDefaults.STANDARD.cp1x) }
@@ -482,42 +490,6 @@ fun BigNotesMainScreen(
         }
     }
 
-    // Helper to ensure a note exists the moment drawing starts on an empty canvas
-    val ensureActiveNote: () -> String = {
-        val existing = selectedNoteId
-        if (existing != null) {
-            existing
-        } else {
-            val activeFolderId = selectedFolderId ?: folders.firstOrNull()?.id
-            if (activeFolderId == null) {
-                ""
-            } else {
-                val countInFolder = allNotes.count { it.folderId == activeFolderId }
-                val noteNum = countInFolder + 1
-                val newNote = NoteItem(
-                    id = "note_${System.currentTimeMillis()}",
-                    folderId = activeFolderId,
-                    title = "Note $noteNum",
-                    previewText = "1 stroke",
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis()
-                )
-                allNotes = listOf(newNote) + allNotes
-                noteStrokes[newNote.id] = emptyList()
-                noteImages[newNote.id] = emptyList()
-                selectedNoteId = newNote.id
-                prefs.edit().putString("last_opened_note_id", newNote.id).apply()
-
-                folders = folders.map { folder ->
-                    if (folder.id == activeFolderId) {
-                        folder.copy(noteCount = folder.noteCount + 1)
-                    } else folder
-                }
-                newNote.id
-            }
-        }
-    }
-
     val performSaveNote: suspend (String) -> Unit = { nId ->
         val note = allNotes.find { it.id == nId }
         if (note != null) {
@@ -544,7 +516,7 @@ fun BigNotesMainScreen(
     }
 
     val scheduleDebouncedSave: () -> Unit = {
-        val currentId = selectedNoteId
+        val currentId = activeCanvasNote?.id
         if (currentId != null) {
             autoSaveCoordinator.markDirty(currentId)
         }
@@ -557,8 +529,8 @@ fun BigNotesMainScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
+        val noteId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id ?: return@rememberLauncherForActivityResult
         if (uri != null) {
-            val noteId = ensureActiveNote()
             coroutineScope.launch(Dispatchers.IO) {
                 val mediaResult = noteStorageManager.saveImageMedia(uri)
                 if (mediaResult != null) {
@@ -593,6 +565,13 @@ fun BigNotesMainScreen(
     }
 
     val createNewFolder: () -> Unit = {
+        flushSaveNow(selectedNoteId)
+        selectedNoteId?.let { currentId ->
+            canvasView?.let { v ->
+                noteStrokes[currentId] = v.renderer.getCommittedStrokes()
+                noteImages[currentId] = v.getImages()
+            }
+        }
         val newIndex = folders.size + 1
         val newFolder = FolderItem(
             id = "folder_${System.currentTimeMillis()}",
@@ -601,6 +580,7 @@ fun BigNotesMainScreen(
         )
         folders = folders + newFolder
         selectedFolderId = newFolder.id
+        selectedNoteId = null
         hasUnsavedChangesSinceLastSnapshot = true
     }
 
@@ -689,11 +669,15 @@ fun BigNotesMainScreen(
                             }
                         }
                         val target = selectedNoteId?.let { id -> result.restoredNotes.find { it.id == id } }
-                            ?: result.restoredNotes.firstOrNull()
+                            ?: result.restoredNotes.firstOrNull { n -> result.restoredFolders.any { it.id == n.folderId } }
                         if (target != null) {
                             selectedFolderId = target.folderId
                             selectedNoteId = target.id
                             canvasView?.loadPage(target.id, noteStrokes[target.id] ?: emptyList())
+                        } else {
+                            selectedFolderId = result.restoredFolders.firstOrNull()?.id
+                            selectedNoteId = null
+                            canvasView?.loadPage("empty", emptyList(), images = emptyList())
                         }
                     }
                     Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
@@ -794,6 +778,9 @@ fun BigNotesMainScreen(
                         f.copy(noteCount = fastNotes.count { it.folderId == f.id })
                     }
                 }
+                val reconciled = WorkspaceSessionResolver.resolve(folders, allNotes, selectedFolderId, selectedNoteId)
+                selectedFolderId = reconciled.activeFolder?.id
+                selectedNoteId = reconciled.activeNote?.id
             }
         }
     }
@@ -804,9 +791,10 @@ fun BigNotesMainScreen(
         }
     }
 
-    LaunchedEffect(selectedNoteId) {
-        if (selectedNoteId != null) {
-            prefs.edit().putString("last_opened_note_id", selectedNoteId).apply()
+    LaunchedEffect(canvasSession.activeNote?.id) {
+        val activeId = canvasSession.activeNote?.id
+        if (activeId != null) {
+            prefs.edit().putString("last_opened_note_id", activeId).apply()
         }
     }
 
@@ -821,14 +809,15 @@ fun BigNotesMainScreen(
     }
 
     // Load active note strokes and images asynchronously when note or canvas changes
-    LaunchedEffect(selectedNoteId, canvasView) {
+    LaunchedEffect(canvasSession, canvasView) {
         val view = canvasView ?: return@LaunchedEffect
-        val noteId = selectedNoteId
+        val activeSession = canvasSession as? CanvasSessionState.ActiveNote
         selectedCanvasImage = null
         activeMathOverlayState = null
-        if (noteId == null) {
+        if (activeSession == null) {
             view.loadPage("empty", emptyList(), images = emptyList())
         } else {
+            val noteId = activeSession.note.id
             val cached = noteStrokes[noteId]
             val cachedImages = noteImages[noteId]
             if (cached != null && cachedImages != null) {
@@ -841,7 +830,7 @@ fun BigNotesMainScreen(
                     withContext(Dispatchers.Main) {
                         noteStrokes[noteId] = loadedStrokes
                         noteImages[noteId] = loadedImages
-                        if (selectedNoteId == noteId) {
+                        if (activeCanvasNote?.id == noteId) {
                             view.loadPage(noteId, loadedStrokes, images = loadedImages)
                         }
                     }
@@ -856,8 +845,6 @@ fun BigNotesMainScreen(
         activeTool,
         selectedColorIndex,
         selectedHighlighterColorIndex,
-        customInkColorRgb,
-        customHighlighterColorRgb,
         canvasView
     ) {
         val view = canvasView ?: return@LaunchedEffect
@@ -866,9 +853,9 @@ fun BigNotesMainScreen(
 
         val isHl = activeTool == ActiveTool.HIGHLIGHTER
         val activePalette = if (isHl) {
-            InkPalette.getHighlighterColors(customColorRgb = customHighlighterColorRgb)
+            InkPalette.getHighlighterColors()
         } else {
-            InkPalette.getColors(customColorRgb = customInkColorRgb)
+            InkPalette.getColors()
         }
         val chosenIndex = if (isHl) selectedHighlighterColorIndex else selectedColorIndex
         val activeColor = activePalette.getOrElse(chosenIndex) { activePalette[0] }
@@ -890,17 +877,14 @@ fun BigNotesMainScreen(
         canvasView?.requestRedraw()
     }
 
-    val currentNotes = remember(selectedFolderId, allNotes, noteSortOrder) {
-        allNotes.filter { it.folderId == selectedFolderId }.sortedWithOrder(noteSortOrder)
+    val currentNotes = remember(activeCanvasFolder?.id, allNotes, noteSortOrder) {
+        val activeFId = activeCanvasFolder?.id
+        if (activeFId == null) emptyList()
+        else allNotes.filter { it.folderId == activeFId }.sortedWithOrder(noteSortOrder)
     }
 
-    val currentFolder = remember(selectedFolderId, folders) {
-        folders.find { it.id == selectedFolderId }
-    }
-
-    val currentNote = remember(selectedNoteId, allNotes) {
-        allNotes.find { it.id == selectedNoteId }
-    }
+    val currentFolder = activeCanvasFolder
+    val currentNote = activeCanvasNote
 
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
@@ -969,8 +953,8 @@ fun BigNotesMainScreen(
             margin = selectedPdfMargin,
             showPageSeparators = showPageSeparators,
             inkBleedConfig = inkBleedConfig,
-            isCanvasEnabled = selectedNoteId != null,
-            hasFolders = folders.isNotEmpty(),
+            isCanvasEnabled = isCanvasEnabled,
+            hasFolders = canvasSession !is CanvasSessionState.NoFolders,
             onAddNote = createNewNote,
             onAddFolder = createNewFolder,
             onUndoRedoStateChanged = { undo, redo ->
@@ -992,9 +976,9 @@ fun BigNotesMainScreen(
                 boundView.paperColor = PaperColor.forTheme(themeConfig.isDark)
                 boundView.isDarkMode = themeConfig.isDark
                 val activePalette = if (activeTool == ActiveTool.HIGHLIGHTER) {
-                    InkPalette.getHighlighterColors(customColorRgb = customHighlighterColorRgb)
+                    InkPalette.getHighlighterColors()
                 } else {
-                    InkPalette.getColors(customColorRgb = customInkColorRgb)
+                    InkPalette.getColors()
                 }
                 val chosenIndex = if (activeTool == ActiveTool.HIGHLIGHTER) selectedHighlighterColorIndex else selectedColorIndex
                 val activeColor = activePalette.getOrElse(chosenIndex) { activePalette[0] }
@@ -1018,46 +1002,20 @@ fun BigNotesMainScreen(
                 boundView.worldPageHeight = app.goodboy13.bignotes.core.export.PdfPagePaginator.getWorldPageHeight(selectedPdfPageFormat, selectedPdfMargin.marginPt)
             },
             onStrokesChanged = { strokes ->
-                selectedNoteId?.let { id ->
-                    noteStrokes[id] = strokes
-                    autoSaveCoordinator.markDirty(id)
-                }
+                val activeId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id ?: return@BigNotesCanvasView
+                noteStrokes[activeId] = strokes
+                autoSaveCoordinator.markDirty(activeId)
             },
             onPenContactChanged = { down ->
-                autoSaveCoordinator.onPenContactChanged(down, selectedNoteId)
-            },
-            onColorPicked = { sampledScreenRgb ->
-                val canonicalRgb = if (themeConfig.isDark) {
-                    val r = 255 - ((sampledScreenRgb ushr 16) and 0xFF).toInt()
-                    val g = 255 - ((sampledScreenRgb ushr 8) and 0xFF).toInt()
-                    val b = 255 - (sampledScreenRgb and 0xFF).toInt()
-                    0xFF000000L or ((r.toLong() and 0xFFL) shl 16) or ((g.toLong() and 0xFFL) shl 8) or (b.toLong() and 0xFFL)
-                } else {
-                    (sampledScreenRgb and 0x00FFFFFFL) or 0xFF000000L
-                }
-                if (toolBeforeEyedropper == ActiveTool.HIGHLIGHTER) {
-                    customHighlighterColorRgb = canonicalRgb
-                    selectedHighlighterColorIndex = InkPalette.CUSTOM_HIGHLIGHTER_SLOT_INDEX
-                    prefs.edit()
-                        .putLong("custom_highlighter_color_rgb", canonicalRgb)
-                        .putInt("selected_highlighter_color_idx", InkPalette.CUSTOM_HIGHLIGHTER_SLOT_INDEX)
-                        .apply()
-                } else {
-                    customInkColorRgb = canonicalRgb
-                    selectedColorIndex = InkPalette.CUSTOM_INK_SLOT_INDEX
-                    prefs.edit()
-                        .putLong("custom_ink_color_rgb", canonicalRgb)
-                        .putInt("selected_color_idx", InkPalette.CUSTOM_INK_SLOT_INDEX)
-                        .apply()
-                }
-                activeTool = toolBeforeEyedropper
+                val activeId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id ?: return@BigNotesCanvasView
+                autoSaveCoordinator.onPenContactChanged(down, activeId)
             },
             selectedImage = selectedCanvasImage,
             onSelectedImageChange = { selectedCanvasImage = it },
             activeSearchHit = activeSearchHit,
             onDismissSearchHit = { activeSearchHit = null },
             onCopySelectedStrokesAsText = { strokes ->
-                val noteId = selectedNoteId
+                val noteId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id
                 if (noteId != null && strokes.isNotEmpty()) {
                     coroutineScope.launch {
                         val text = handwritingSearchManager.getTextForStrokes(noteId, strokes)
@@ -1073,8 +1031,8 @@ fun BigNotesMainScreen(
                 }
             },
             onSolveMathSelectedStrokes = { strokes ->
-                val noteId = selectedNoteId
-                if (strokes.isNotEmpty()) {
+                val noteId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id
+                if (noteId != null && strokes.isNotEmpty()) {
                     coroutineScope.launch {
                         val rawText = SpatialMathParser.parseAndRecognize(strokes) { subStrokes ->
                             handwritingSearchManager.recognizeStrokesDirect(subStrokes)
@@ -1119,6 +1077,7 @@ fun BigNotesMainScreen(
             },
             mathOverlayState = activeMathOverlayState,
             onInsertMathAnswer = {
+                val activeNoteId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id ?: return@BigNotesCanvasView
                 val overlay = activeMathOverlayState
                 if (overlay != null && overlay.result is MathResult.Success && overlay.sourceStrokes.isNotEmpty()) {
                     val sampleStroke = overlay.sourceStrokes.first()
@@ -1165,39 +1124,34 @@ fun BigNotesMainScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Floating Note Header (Option A: Minimal top-left pill for sidebar toggle, note title & export)
+        // 2. Floating Note Header (Pure Apple top-left frosted pill for sidebar toggle & note title)
         FloatingNoteHeader(
             isSidebarVisible = isSidebarVisible,
             onToggleSidebar = onToggleSidebar,
-            folderTitle = currentFolder?.name ?: if (folders.isEmpty()) "No Folders" else "Main",
-            noteTitle = currentNote?.title ?: if (folders.isEmpty()) "Create folder first" else "No Note",
-            onRenameCurrentNote = { newTitle ->
-                currentNote?.let { target ->
+            folderTitle = currentFolder?.name ?: "No Folders",
+            noteTitle = currentNote?.title ?: if (canvasSession is CanvasSessionState.NoFolders) "Create folder first" else "No Note",
+            onRenameCurrentNote = if (currentNote != null) {
+                { newTitle ->
                     val now = System.currentTimeMillis()
-                    val updated = target.copy(title = newTitle, updatedAt = now)
+                    val updated = currentNote.copy(title = newTitle, updatedAt = now)
                     allNotes = allNotes.map { note ->
-                        if (note.id == target.id) updated else note
+                        if (note.id == currentNote.id) updated else note
                     }
                     coroutineScope.launch(Dispatchers.IO) {
-                        noteStorageManager.saveNote(updated, noteStrokes[target.id] ?: emptyList(), zoomScale, images = canvasView?.getImages() ?: noteImages[target.id] ?: emptyList())
+                        noteStorageManager.saveNote(updated, noteStrokes[currentNote.id] ?: emptyList(), zoomScale, images = canvasView?.getImages() ?: noteImages[currentNote.id] ?: emptyList())
                     }
                 }
-            },
-            onExportNote = {
-                exportTargetNote = currentNote
-                showExportDialog = true
-            },
+            } else null,
             sidebarOffsetDp = animatedSidebarWidthDp,
             statusBarHeightDp = animatedStatusBarDp
         )
 
-        // 3. Collapsible Floating Inking Toolbar with Edge Docking, Live Tuning Popover & Radial Color/Size Flyout
-        val isHighlighterActive = activeTool == ActiveTool.HIGHLIGHTER ||
-            (activeTool == ActiveTool.COLOR_PICKER && toolBeforeEyedropper == ActiveTool.HIGHLIGHTER)
+        // 3. Collapsible Floating Inking Toolbar with Edge Docking, Live Tuning Popover & Adaptive Color/Size Box
+        val isHighlighterActive = activeTool == ActiveTool.HIGHLIGHTER
         val rawPalette = if (isHighlighterActive) {
-            InkPalette.getHighlighterColors(customColorRgb = customHighlighterColorRgb)
+            InkPalette.getHighlighterColors()
         } else {
-            InkPalette.getColors(customColorRgb = customInkColorRgb)
+            InkPalette.getColors()
         }
         val displayPalette = remember(rawPalette, themeConfig.isDark) {
             if (themeConfig.isDark) {
@@ -1232,19 +1186,19 @@ fun BigNotesMainScreen(
                     view.activeTool = tool
                     if (tool == ActiveTool.HIGHLIGHTER) {
                         view.renderer.currentTone = PencilTone.LIGHT
-                        val hlPalette = InkPalette.getHighlighterColors(customColorRgb = customHighlighterColorRgb)
+                        val hlPalette = InkPalette.getHighlighterColors()
                         val chosen = hlPalette.getOrElse(selectedHighlighterColorIndex) { hlPalette[0] }
                         view.renderer.currentColorRgb = chosen.colorRgb
                         view.renderer.currentPaletteIndex = chosen.slotIndex
                     } else if (tool == ActiveTool.FOUNTAIN_PEN) {
                         view.renderer.currentTone = PencilTone.INK_BLACK
-                        val inkPalette = InkPalette.getColors(customColorRgb = customInkColorRgb)
+                        val inkPalette = InkPalette.getColors()
                         val chosen = inkPalette.getOrElse(selectedColorIndex) { inkPalette[0] }
                         view.renderer.currentColorRgb = chosen.colorRgb
                         view.renderer.currentPaletteIndex = chosen.slotIndex
                     } else if (tool == ActiveTool.PENCIL) {
                         view.renderer.currentTone = PencilTone.SOFT
-                        val inkPalette = InkPalette.getColors(customColorRgb = customInkColorRgb)
+                        val inkPalette = InkPalette.getColors()
                         val chosen = inkPalette.getOrElse(selectedColorIndex) { inkPalette[0] }
                         view.renderer.currentColorRgb = chosen.colorRgb
                         view.renderer.currentPaletteIndex = chosen.slotIndex
@@ -1267,68 +1221,40 @@ fun BigNotesMainScreen(
             selectedColorIndex = currentColorIndex,
             onColorSelect = { idx ->
                 if (activeTool == ActiveTool.HIGHLIGHTER) {
-                    selectedHighlighterColorIndex = idx
-                    prefs.edit().putInt("selected_highlighter_color_idx", idx).apply()
-                    val hlPalette = InkPalette.getHighlighterColors(customColorRgb = customHighlighterColorRgb)
-                    val chosen = hlPalette.getOrElse(idx) { hlPalette[0] }
+                    val safeIdx = idx.coerceIn(0, 2)
+                    selectedHighlighterColorIndex = safeIdx
+                    prefs.edit().putInt("selected_highlighter_color_idx", safeIdx).apply()
+                    val hlPalette = InkPalette.getHighlighterColors()
+                    val chosen = hlPalette.getOrElse(safeIdx) { hlPalette[0] }
                     canvasView?.let { view ->
                         view.renderer.currentColorRgb = chosen.colorRgb
                         view.renderer.currentPaletteIndex = chosen.slotIndex
                     }
                 } else {
-                    selectedColorIndex = idx
-                    prefs.edit().putInt("selected_color_idx", idx).apply()
-                    val inkPalette = InkPalette.getColors(customColorRgb = customInkColorRgb)
-                    val chosen = inkPalette.getOrElse(idx) { inkPalette[0] }
+                    val safeIdx = idx.coerceIn(0, 5)
+                    selectedColorIndex = safeIdx
+                    prefs.edit().putInt("selected_color_idx", safeIdx).apply()
+                    val inkPalette = InkPalette.getColors()
+                    val chosen = inkPalette.getOrElse(safeIdx) { inkPalette[0] }
                     canvasView?.let { view ->
                         view.renderer.currentColorRgb = chosen.colorRgb
                         view.renderer.currentPaletteIndex = chosen.slotIndex
                     }
                 }
-            },
-            onCustomColorSelected = { displayRgb ->
-                val canonicalRgb = if (themeConfig.isDark) {
-                    val r = 255 - ((displayRgb ushr 16) and 0xFF).toInt()
-                    val g = 255 - ((displayRgb ushr 8) and 0xFF).toInt()
-                    val b = 255 - (displayRgb and 0xFF).toInt()
-                    0xFF000000L or ((r.toLong() and 0xFFL) shl 16) or ((g.toLong() and 0xFFL) shl 8) or (b.toLong() and 0xFFL)
-                } else {
-                    (displayRgb and 0x00FFFFFFL) or 0xFF000000L
-                }
-                if (activeTool == ActiveTool.HIGHLIGHTER) {
-                    customHighlighterColorRgb = canonicalRgb
-                    selectedHighlighterColorIndex = InkPalette.CUSTOM_HIGHLIGHTER_SLOT_INDEX
-                    prefs.edit()
-                        .putLong("custom_highlighter_color_rgb", canonicalRgb)
-                        .putInt("selected_highlighter_color_idx", InkPalette.CUSTOM_HIGHLIGHTER_SLOT_INDEX)
-                        .apply()
-                } else {
-                    customInkColorRgb = canonicalRgb
-                    selectedColorIndex = InkPalette.CUSTOM_INK_SLOT_INDEX
-                    prefs.edit()
-                        .putLong("custom_ink_color_rgb", canonicalRgb)
-                        .putInt("selected_color_idx", InkPalette.CUSTOM_INK_SLOT_INDEX)
-                        .apply()
-                }
-            },
-            onActivateEyedropper = {
-                if (activeTool == ActiveTool.FOUNTAIN_PEN || activeTool == ActiveTool.PENCIL || activeTool == ActiveTool.HIGHLIGHTER) {
-                    toolBeforeEyedropper = activeTool
-                }
-                activeTool = ActiveTool.COLOR_PICKER
-                Toast.makeText(context, "Tap or drag on canvas to sample color", Toast.LENGTH_SHORT).show()
             },
             zoomScale = zoomScale,
-            canUndo = canUndo,
-            canRedo = canRedo,
-            onUndo = { canvasView?.undo() },
-            onRedo = { canvasView?.redo() },
-            onResetZoom = { canvasView?.resetZoom() },
-            onInsertImage = {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
+            canUndo = isCanvasEnabled && canUndo,
+            canRedo = isCanvasEnabled && canRedo,
+            onUndo = { if (isCanvasEnabled) canvasView?.undo() },
+            onRedo = { if (isCanvasEnabled) canvasView?.redo() },
+            onResetZoom = if (isCanvasEnabled) { { canvasView?.resetZoom() } } else null,
+            onInsertImage = if (isCanvasEnabled) {
+                {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            } else null,
             initialDockEdge = savedDockEdge,
             initialPosFraction = savedPosFraction,
             initialIsCollapsed = savedIsCollapsed,
@@ -1397,25 +1323,27 @@ fun BigNotesMainScreen(
             DualSidebarContainer(
                 isVisible = true,
                 folders = folders,
-                selectedFolderId = selectedFolderId,
+                selectedFolderId = activeCanvasFolder?.id,
                 notes = currentNotes,
-                selectedNoteId = selectedNoteId,
+                selectedNoteId = activeCanvasNote?.id,
                 sortOrder = noteSortOrder,
                 onSortOrderChange = { newOrder ->
                     noteSortOrder = newOrder
                     prefs.edit().putString("note_sort_order", newOrder.name).apply()
                 },
                 onFolderSelect = { folderId ->
-                    flushSaveNow(selectedNoteId)
-                    selectedNoteId?.let { currentId ->
-                        canvasView?.let { v ->
-                            noteStrokes[currentId] = v.renderer.getCommittedStrokes()
-                            noteImages[currentId] = v.getImages()
+                    if (folders.any { it.id == folderId }) {
+                        flushSaveNow(activeCanvasNote?.id)
+                        activeCanvasNote?.id?.let { currentId ->
+                            canvasView?.let { v ->
+                                noteStrokes[currentId] = v.renderer.getCommittedStrokes()
+                                noteImages[currentId] = v.getImages()
+                            }
                         }
+                        selectedFolderId = folderId
+                        val topmostNote = allNotes.filter { it.folderId == folderId }.sortedWithOrder(noteSortOrder).firstOrNull()
+                        selectedNoteId = topmostNote?.id
                     }
-                    selectedFolderId = folderId
-                    val topmostNote = allNotes.filter { it.folderId == folderId }.sortedWithOrder(noteSortOrder).firstOrNull()
-                    selectedNoteId = topmostNote?.id
                 },
                 onFolderDelete = { folderId ->
                     val notesToDelete = allNotes.filter { it.folderId == folderId }
@@ -1427,11 +1355,16 @@ fun BigNotesMainScreen(
                     coroutineScope.launch(Dispatchers.IO) {
                         handwritingSearchManager.deleteFolder(folderId)
                     }
-                    folders = folders.filter { it.id != folderId }
-                    allNotes = allNotes.filter { it.folderId != folderId }
-                    if (selectedFolderId == folderId) {
-                        selectedFolderId = folders.firstOrNull()?.id
-                        selectedNoteId = allNotes.filter { it.folderId == selectedFolderId }.sortedWithOrder(noteSortOrder).firstOrNull()?.id
+                    val remainingFolders = folders.filter { it.id != folderId }
+                    val remainingNotes = allNotes.filter { it.folderId != folderId }
+                    folders = remainingFolders
+                    allNotes = remainingNotes
+                    if (selectedFolderId == folderId || remainingFolders.none { it.id == selectedFolderId }) {
+                        val nextFolderId = remainingFolders.firstOrNull()?.id
+                        selectedFolderId = nextFolderId
+                        selectedNoteId = if (nextFolderId != null) {
+                            remainingNotes.filter { it.folderId == nextFolderId }.sortedWithOrder(noteSortOrder).firstOrNull()?.id
+                        } else null
                     }
                     hasUnsavedChangesSinceLastSnapshot = true
                 },
@@ -1442,17 +1375,21 @@ fun BigNotesMainScreen(
                     hasUnsavedChangesSinceLastSnapshot = true
                 },
                 onNoteSelect = { noteId ->
-                    flushSaveNow(selectedNoteId)
-                    selectedNoteId?.let { currentId ->
-                        canvasView?.let { v ->
-                            val currentStrokes = v.renderer.getCommittedStrokes()
-                            noteStrokes[currentId] = currentStrokes
-                            noteImages[currentId] = v.getImages()
+                    val targetNote = allNotes.find { it.id == noteId }
+                    if (targetNote != null && folders.any { it.id == targetNote.folderId }) {
+                        flushSaveNow(activeCanvasNote?.id)
+                        activeCanvasNote?.id?.let { currentId ->
+                            canvasView?.let { v ->
+                                val currentStrokes = v.renderer.getCommittedStrokes()
+                                noteStrokes[currentId] = currentStrokes
+                                noteImages[currentId] = v.getImages()
+                            }
                         }
+                        selectedFolderId = targetNote.folderId
+                        selectedNoteId = targetNote.id
+                        val hit = searchHits[noteId]?.firstOrNull()
+                        activeSearchHit = hit
                     }
-                    selectedNoteId = noteId
-                    val hit = searchHits[noteId]?.firstOrNull()
-                    activeSearchHit = hit
                 },
                 onNoteDelete = { noteId ->
                     noteStrokes.remove(noteId)

@@ -55,7 +55,17 @@ class BvhNode(
  */
 class AabbBvhTree(initialCapacity: Int = 512) {
 
-    private var nodes = Array(initialCapacity) { id -> BvhNode(id = id) }
+    private var nativeHandle: Long = if (NativeStrokeTessellator.isAvailable) {
+        NativeStrokeTessellator.nativeBvhCreate(initialCapacity)
+    } else {
+        0L
+    }
+    private val slotStrokes = ArrayList<Stroke?>(if (nativeHandle != 0L) initialCapacity else 0)
+    private val strokeIdToSlot = HashMap<String, Int>(if (nativeHandle != 0L) initialCapacity else 0)
+    private val freeSlots = ArrayList<Int>(64)
+    private val probeScratch = FloatArray(8)
+
+    private var nodes = if (nativeHandle == 0L) Array(initialCapacity) { id -> BvhNode(id = id) } else emptyArray()
     private var rootIndex: Int = -1
     private var freeListHead: Int = 0
     private var nodeCount: Int = 0
@@ -67,11 +77,52 @@ class AabbBvhTree(initialCapacity: Int = 512) {
     private var queryStack = IntArray(256)
 
     init {
-        // Initialize free list linked via 'parent'
-        for (i in 0 until initialCapacity - 1) {
-            nodes[i].parent = i + 1
+        if (nativeHandle == 0L) {
+            // Initialize free list linked via 'parent'
+            for (i in 0 until initialCapacity - 1) {
+                nodes[i].parent = i + 1
+            }
+            nodes[initialCapacity - 1].parent = -1
         }
-        nodes[initialCapacity - 1].parent = -1
+    }
+
+    @Synchronized
+    protected fun finalize() {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            nativeHandle = 0L
+            NativeStrokeTessellator.nativeBvhDestroy(handle)
+        }
+    }
+
+    private fun fillProbe8(stroke: Stroke, out: FloatArray, offset: Int = 0) {
+        val pts = stroke.points
+        if (pts.isEmpty()) {
+            out[offset] = Float.NaN
+            return
+        }
+        val first = pts[0]
+        val mid = pts[pts.size / 2]
+        val last = pts.last()
+        out[offset] = (first.x + mid.x + last.x) / 3f
+        out[offset + 1] = (first.y + mid.y + last.y) / 3f
+        out[offset + 2] = first.x
+        out[offset + 3] = first.y
+        out[offset + 4] = last.x
+        out[offset + 5] = last.y
+        out[offset + 6] = mid.x
+        out[offset + 7] = mid.y
+    }
+
+    private fun mapNativeSlots(slotIds: IntArray?): List<Stroke> {
+        if (slotIds == null || slotIds.isEmpty()) return emptyList()
+        val results = ArrayList<Stroke>(slotIds.size)
+        for (sid in slotIds) {
+            if (sid in slotStrokes.indices) {
+                slotStrokes[sid]?.let { results.add(it) }
+            }
+        }
+        return results
     }
 
     private fun allocateNode(): Int {
@@ -112,6 +163,13 @@ class AabbBvhTree(initialCapacity: Int = 512) {
 
     @Synchronized
     fun clear() {
+        if (nativeHandle != 0L) {
+            strokeIdToSlot.clear()
+            slotStrokes.clear()
+            freeSlots.clear()
+            NativeStrokeTessellator.nativeBvhClear(nativeHandle)
+            return
+        }
         strokeMap.clear()
         rootIndex = -1
         nodeCount = 0
@@ -127,16 +185,48 @@ class AabbBvhTree(initialCapacity: Int = 512) {
     }
 
     @Synchronized
-    fun size(): Int = strokeMap.size
+    fun size(): Int = if (nativeHandle != 0L) strokeIdToSlot.size else strokeMap.size
 
     @Synchronized
     fun get(strokeId: String): Stroke? {
+        if (nativeHandle != 0L) {
+            val slot = strokeIdToSlot[strokeId] ?: return null
+            return slotStrokes.getOrNull(slot)
+        }
         val leafIdx = strokeMap[strokeId] ?: return null
         return nodes[leafIdx].stroke
     }
 
     @Synchronized
     fun insert(stroke: Stroke) {
+        if (nativeHandle != 0L) {
+            if (strokeIdToSlot.containsKey(stroke.id)) {
+                remove(stroke.id)
+            }
+            val slot = if (freeSlots.isNotEmpty()) {
+                freeSlots.removeAt(freeSlots.lastIndex)
+            } else {
+                slotStrokes.size
+            }
+            if (slot == slotStrokes.size) {
+                slotStrokes.add(stroke)
+            } else {
+                slotStrokes[slot] = stroke
+            }
+            strokeIdToSlot[stroke.id] = slot
+            val pad = stroke.baseWidth * 0.5f
+            fillProbe8(stroke, probeScratch, 0)
+            NativeStrokeTessellator.nativeBvhInsert(
+                nativeHandle,
+                slot,
+                stroke.minX - pad,
+                stroke.minY - pad,
+                stroke.maxX + pad,
+                stroke.maxY + pad,
+                probeScratch
+            )
+            return
+        }
         val existing = strokeMap[stroke.id]
         if (existing != null) {
             remove(stroke.id)
@@ -159,6 +249,15 @@ class AabbBvhTree(initialCapacity: Int = 512) {
 
     @Synchronized
     fun remove(strokeId: String) {
+        if (nativeHandle != 0L) {
+            val slot = strokeIdToSlot.remove(strokeId) ?: return
+            if (slot in slotStrokes.indices) {
+                slotStrokes[slot] = null
+            }
+            freeSlots.add(slot)
+            NativeStrokeTessellator.nativeBvhRemove(nativeHandle, slot)
+            return
+        }
         val leaf = strokeMap.remove(strokeId) ?: return
         removeLeaf(leaf)
         freeNode(leaf)
@@ -432,6 +531,29 @@ class AabbBvhTree(initialCapacity: Int = 512) {
         clear()
         if (strokes.isEmpty()) return
 
+        if (nativeHandle != 0L) {
+            val count = strokes.size
+            val slotIds = IntArray(count)
+            val bounds = FloatArray(count * 4)
+            val probes = FloatArray(count * 8)
+            var idx = 0
+            for (s in strokes) {
+                slotIds[idx] = idx
+                slotStrokes.add(s)
+                strokeIdToSlot[s.id] = idx
+                val pad = s.baseWidth * 0.5f
+                val bb = idx * 4
+                bounds[bb] = s.minX - pad
+                bounds[bb + 1] = s.minY - pad
+                bounds[bb + 2] = s.maxX + pad
+                bounds[bb + 3] = s.maxY + pad
+                fillProbe8(s, probes, idx * 8)
+                idx++
+            }
+            NativeStrokeTessellator.nativeBvhRebuild(nativeHandle, slotIds, bounds, probes, count)
+            return
+        }
+
         val strokeList = ArrayList(strokes)
         val leafIndices = IntArray(strokeList.size)
 
@@ -557,6 +679,11 @@ class AabbBvhTree(initialCapacity: Int = 512) {
      */
     @Synchronized
     fun queryCircle(cx: Float, cy: Float, radius: Float): List<Stroke> {
+        if (nativeHandle != 0L) {
+            return mapNativeSlots(
+                NativeStrokeTessellator.nativeBvhQueryCircle(nativeHandle, cx, cy, radius)
+            )
+        }
         if (rootIndex == -1) return emptyList()
 
         val radSq = radius * radius
@@ -597,6 +724,11 @@ class AabbBvhTree(initialCapacity: Int = 512) {
      */
     @Synchronized
     fun queryRect(minX: Float, minY: Float, maxX: Float, maxY: Float): List<Stroke> {
+        if (nativeHandle != 0L) {
+            return mapNativeSlots(
+                NativeStrokeTessellator.nativeBvhQueryRect(nativeHandle, minX, minY, maxX, maxY)
+            )
+        }
         if (rootIndex == -1) return emptyList()
 
         val results = ArrayList<Stroke>(32)
@@ -631,6 +763,17 @@ class AabbBvhTree(initialCapacity: Int = 512) {
      */
     @Synchronized
     fun queryPolygon(poly: List<PointF>): List<Stroke> {
+        if (nativeHandle != 0L) {
+            if (poly.size < 3 || strokeIdToSlot.isEmpty()) return emptyList()
+            val polyXy = FloatArray(poly.size * 2)
+            for (i in poly.indices) {
+                polyXy[i * 2] = poly[i].x
+                polyXy[i * 2 + 1] = poly[i].y
+            }
+            return mapNativeSlots(
+                NativeStrokeTessellator.nativeBvhQueryPolygon(nativeHandle, polyXy, poly.size)
+            )
+        }
         if (poly.size < 3 || rootIndex == -1) return emptyList()
 
         var minX = Float.POSITIVE_INFINITY

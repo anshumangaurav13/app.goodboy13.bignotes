@@ -91,18 +91,19 @@ fun BezierCurveGraph(
         Spacer(modifier = Modifier.height(2.dp))
 
         // Interactive Graph Canvas Area
+        val isDark = app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme.current
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.0f)
                 .background(
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    RoundedCornerShape(10.dp)
+                    app.goodboy13.bignotes.ui.theme.AppleColors.secondaryGroupedBackground(isDark),
+                    RoundedCornerShape(12.dp)
                 )
                 .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                    RoundedCornerShape(10.dp)
+                    0.75.dp,
+                    app.goodboy13.bignotes.ui.theme.AppleColors.separator(isDark),
+                    RoundedCornerShape(12.dp)
                 )
                 .padding(8.dp),
             contentAlignment = Alignment.Center
@@ -288,12 +289,12 @@ fun BezierCurveGraph(
                                     kotlin.math.abs(config.cp2y - presetConfig.cp2y) < 0.03f
 
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = CircleShape,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else app.goodboy13.bignotes.ui.theme.AppleColors.fillTertiary(isDark),
                                 onClick = { onConfigChange(presetConfig) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(24.dp)
+                                    .height(26.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(

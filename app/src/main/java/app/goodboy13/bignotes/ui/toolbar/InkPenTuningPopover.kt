@@ -6,23 +6,22 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -36,7 +35,14 @@ import app.goodboy13.bignotes.core.model.BezierControlPoints
 import app.goodboy13.bignotes.core.model.InkBleedConfig
 import app.goodboy13.bignotes.core.model.PressureCurveDefaults
 import app.goodboy13.bignotes.core.model.VelocityCurveDefaults
+import app.goodboy13.bignotes.ui.components.AppleCloseButton
+import app.goodboy13.bignotes.ui.components.AppleGlassSurface
+import app.goodboy13.bignotes.ui.components.AppleSegmentedControl
+import app.goodboy13.bignotes.ui.components.AppleSlider
+import app.goodboy13.bignotes.ui.components.AppleToggleSwitch
+import app.goodboy13.bignotes.ui.theme.AppleColors
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -47,9 +53,8 @@ private enum class TuningTab(val label: String) {
 }
 
 /**
- * Non-modal floating tuning popover anchored next to [FloatingNoteToolbar].
- * Because there is no fullscreen scrim, touches outside the card go straight to the canvas
- * so the user can sketch and inspect ink & stabilization tweaks side-by-side in real time.
+ * Pure Apple non-modal floating tuning popover anchored next to [FloatingNoteToolbar],
+ * revealed by holding any pen tool.
  */
 @Composable
 fun InkPenTuningPopover(
@@ -73,6 +78,7 @@ fun InkPenTuningPopover(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -81,8 +87,8 @@ fun InkPenTuningPopover(
 
     var activeTab by remember { mutableStateOf(TuningTab.INK) }
 
-    val cardWidthDp = 304.dp
-    val maxCardHeightDp = 416.dp
+    val cardWidthDp = 312.dp
+    val maxCardHeightDp = 428.dp
     val cardWidthPx = with(density) { cardWidthDp.toPx() }
     val cardHeightPx = with(density) { maxCardHeightDp.toPx() }
     val gapPx = with(density) { 10.dp.toPx() }
@@ -102,90 +108,66 @@ fun InkPenTuningPopover(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(BigNotesMotion.enterTween(160, reducedMotion)) +
-            scaleIn(initialScale = 0.94f, animationSpec = BigNotesMotion.enterTween(170, reducedMotion)),
+        enter = fadeIn(BigNotesMotion.enterTween(170, reducedMotion)) +
+            scaleIn(initialScale = 0.93f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
         exit = fadeOut(BigNotesMotion.exitTween(120, reducedMotion)) +
             scaleOut(targetScale = 0.96f, animationSpec = BigNotesMotion.exitTween(120, reducedMotion)),
         modifier = modifier.offset { IntOffset(targetX.roundToInt(), targetY.roundToInt()) }
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-            shadowElevation = 10.dp,
-            tonalElevation = 4.dp,
+        AppleGlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            elevation = 14.dp,
+            alpha = 0.95f,
             modifier = Modifier
                 .width(cardWidthDp)
                 .heightIn(max = maxCardHeightDp)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                // Header: Tabs + Settings shortcut + Close
+            Column(modifier = Modifier.padding(14.dp)) {
+                // Header: iOS Segmented Control + More Pen Settings + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    AppleSegmentedControl(
+                        items = TuningTab.entries,
+                        selectedItem = activeTab,
+                        onItemSelected = { activeTab = it },
+                        labelProvider = { it.label },
+                        height = 30.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(AppleColors.fillTertiary(isDark))
+                            .clickable(onClick = onOpenAdvancedSettings),
+                        contentAlignment = Alignment.Center
                     ) {
-                        TuningTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            val bg by animateColorAsState(
-                                targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                animationSpec = BigNotesMotion.snappyTween(140, reducedMotion),
-                                label = "tuningTabBg"
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = bg,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { activeTab = tab }
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 12.sp
-                                    ),
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "All Pen Settings",
+                            tint = AppleColors.systemBlue(isDark),
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onOpenAdvancedSettings,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = "All Pen Settings",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close Tuning Popover",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+                    AppleCloseButton(
+                        onClick = onDismiss,
+                        contentDescription = "Close Tuning Popover"
+                    )
                 }
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(AppleColors.separator(isDark))
                 )
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Column(
                     modifier = Modifier
@@ -201,14 +183,18 @@ fun InkPenTuningPopover(
                         ) {
                             Text(
                                 text = "PRESETS",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (inkBleedConfig != InkBleedConfig.DEFAULT) {
                                 Text(
                                     text = "Reset",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = AppleColors.systemBlue(isDark),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { onInkBleedConfigChange(InkBleedConfig.DEFAULT) }
@@ -225,22 +211,30 @@ fun InkPenTuningPopover(
                         ) {
                             InkBleedConfig.PRESETS.forEach { (label, preset) ->
                                 val selected = inkBleedConfig == preset
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                val chipBg by animateColorAsState(
+                                    targetValue = if (selected) AppleColors.systemBlue(isDark) else AppleColors.fillTertiary(isDark),
+                                    animationSpec = BigNotesMotion.snappyTween(140, reducedMotion),
+                                    label = "tuningPresetBg"
+                                )
+                                val chipFg by animateColorAsState(
+                                    targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                    animationSpec = BigNotesMotion.snappyTween(140, reducedMotion),
+                                    label = "tuningPresetFg"
+                                )
+                                Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(CircleShape)
+                                        .background(chipBg)
                                         .clickable { onInkBleedConfigChange(preset) }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 11.sp
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontSize = 11.5.sp
                                         ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        color = chipFg
                                     )
                                 }
                             }
@@ -289,12 +283,11 @@ fun InkPenTuningPopover(
                         ) {
                             Text(
                                 text = "Stroke Stabilization",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
                             )
-                            Switch(
+                            AppleToggleSwitch(
                                 checked = strokeStabilizationEnabled,
-                                onCheckedChange = onStrokeStabilizationEnabledChange,
-                                modifier = Modifier.scale(0.75f)
+                                onCheckedChange = onStrokeStabilizationEnabledChange
                             )
                         }
                         if (strokeStabilizationEnabled) {
@@ -315,91 +308,62 @@ fun InkPenTuningPopover(
                             ) {
                                 Text(
                                     text = "Motion Prediction",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
                                 )
-                                Switch(
+                                AppleToggleSwitch(
                                     checked = motionPredictionEnabled,
-                                    onCheckedChange = onMotionPredictionEnabledChange,
-                                    modifier = Modifier.scale(0.75f)
+                                    onCheckedChange = onMotionPredictionEnabledChange
                                 )
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "PRESSURE CURVE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                "Standard" to PressureCurveDefaults.STANDARD,
-                                "Soft" to PressureCurveDefaults.SOFT,
-                                "Firm" to PressureCurveDefaults.FIRM,
-                                "Linear" to PressureCurveDefaults.LINEAR
-                            ).forEach { (name, curve) ->
-                                val selected = pressureBezier == curve
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onPressureBezierChange(curve) }
-                                ) {
-                                    Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 10.5.sp
-                                        ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                        modifier = Modifier.padding(vertical = 6.dp).wrapContentWidth(Alignment.CenterHorizontally)
-                                    )
-                                }
-                            }
-                        }
+                        val pressurePresets = listOf(
+                            "Standard" to PressureCurveDefaults.STANDARD,
+                            "Soft" to PressureCurveDefaults.SOFT,
+                            "Firm" to PressureCurveDefaults.FIRM,
+                            "Linear" to PressureCurveDefaults.LINEAR
+                        )
+                        AppleSegmentedControl(
+                            items = pressurePresets,
+                            selectedItem = pressurePresets.firstOrNull { it.second == pressureBezier } ?: pressurePresets.first(),
+                            onItemSelected = { onPressureBezierChange(it.second) },
+                            labelProvider = { it.first },
+                            height = 29.dp
+                        )
 
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "VELOCITY THINNING",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.5.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                "Calligraphy" to VelocityCurveDefaults.CALLIGRAPHIC,
-                                "Subtle" to VelocityCurveDefaults.SUBTLE,
-                                "Linear" to VelocityCurveDefaults.LINEAR,
-                                "Off" to VelocityCurveDefaults.OFF
-                            ).forEach { (name, curve) ->
-                                val selected = velocityBezier == curve
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onVelocityBezierChange(curve) }
-                                ) {
-                                    Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 10.5.sp
-                                        ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                        modifier = Modifier.padding(vertical = 6.dp).wrapContentWidth(Alignment.CenterHorizontally)
-                                    )
-                                }
-                            }
-                        }
+                        val velocityPresets = listOf(
+                            "Calligraphy" to VelocityCurveDefaults.CALLIGRAPHIC,
+                            "Subtle" to VelocityCurveDefaults.SUBTLE,
+                            "Linear" to VelocityCurveDefaults.LINEAR,
+                            "Off" to VelocityCurveDefaults.OFF
+                        )
+                        AppleSegmentedControl(
+                            items = velocityPresets,
+                            selectedItem = velocityPresets.firstOrNull { it.second == velocityBezier } ?: velocityPresets.first(),
+                            onItemSelected = { onVelocityBezierChange(it.second) },
+                            labelProvider = { it.first },
+                            height = 29.dp
+                        )
                     }
                 }
             }
@@ -415,6 +379,7 @@ private fun PopoverSlider(
     formattedValue: String,
     onValueChange: (Float) -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -423,20 +388,24 @@ private fun PopoverSlider(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
             )
             Text(
                 text = formattedValue,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = AppleColors.systemBlue(isDark)
             )
         }
-        Slider(
+        AppleSlider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
             valueRange = valueRange,
-            modifier = Modifier.fillMaxWidth().height(22.dp)
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import app.goodboy13.bignotes.ui.components.AppleGlassSurface
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import androidx.compose.foundation.background
@@ -77,8 +78,8 @@ fun CanvasVerticalScrollbar(
     val density = LocalDensity.current
     val minThumbHeightPx = with(density) { 48.dp.toPx() }
     val barWidth by animateDpAsState(
-        targetValue = if (isScrubbing) 9.dp else 5.dp,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (isScrubbing) 7.dp else 4.dp,
+        animationSpec = BigNotesMotion.iosSpring(reducedMotion = rememberReducedMotion()),
         label = "scrollbarWidth"
     )
 
@@ -190,19 +191,20 @@ fun CanvasVerticalScrollbar(
                     IntOffset(0, badgeCenterY.coerceAtLeast(0))
                 }
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
-                shadowElevation = 4.dp
+            AppleGlassSurface(
+                shape = CircleShape,
+                elevation = 6.dp,
+                alpha = 0.94f
             ) {
                 Text(
-                    text = "$pageNumber",
+                    text = "Page $pageNumber",
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.inverseOnSurface
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                        color = MaterialTheme.colorScheme.onSurface
                     ),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
         }

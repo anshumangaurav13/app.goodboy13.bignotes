@@ -55,8 +55,13 @@ import app.goodboy13.bignotes.core.model.InkBleedConfig
 import app.goodboy13.bignotes.core.model.PaperColor
 import app.goodboy13.bignotes.core.model.PressureCurveDefaults
 import app.goodboy13.bignotes.core.model.VelocityCurveDefaults
+import app.goodboy13.bignotes.ui.components.AppleSegmentedControl
+import app.goodboy13.bignotes.ui.components.AppleSlider
+import app.goodboy13.bignotes.ui.components.AppleToggleSwitch
 import app.goodboy13.bignotes.ui.components.BezierCurveGraph
+import app.goodboy13.bignotes.ui.theme.AppleColors
 import app.goodboy13.bignotes.ui.theme.InkPalette
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.ThemeConfig
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -73,43 +78,43 @@ enum class SettingsCategory(
         "Pen & Stylus",
         "Palm rejection, stabilization, curves & snapping",
         Icons.Default.Edit,
-        Color(0xFF6366F1)
+        Color(0xFF5856D6)
     ),
     INK_PARAMS(
         "Ink & Bleed",
         "Pigment dilution, capillary bleed, paper grain & presets",
         Icons.Default.WaterDrop,
-        Color(0xFF0EA5E9)
+        Color(0xFF32ADE6)
     ),
     CANVAS_GRID(
         "Canvas & Grid",
         "Grid background, spacing & page separators",
         Icons.Default.GridOn,
-        Color(0xFF0284C7)
+        Color(0xFF007AFF)
     ),
     GESTURES(
         "Gestures",
         "Multi-finger tap gestures (2-finger undo, 3-finger redo)",
         Icons.Default.TouchApp,
-        Color(0xFFF59E0B)
+        Color(0xFFFF9500)
     ),
     HANDWRITING(
         "Handwriting & Search",
         "Offline recognition model, search index",
         Icons.Default.Search,
-        Color(0xFF8B5CF6)
+        Color(0xFFAF52DE)
     ),
     BACKUP(
         "Backup & Storage",
         "Auto-snapshot, backup folder, timeline",
         Icons.Default.Folder,
-        Color(0xFF10B981)
+        Color(0xFF34C759)
     ),
     HELP(
         "Help & Guide",
         "Gestures, lasso, math solver & export",
         Icons.AutoMirrored.Outlined.HelpOutline,
-        Color(0xFF3B82F6)
+        Color(0xFF30B0C7)
     )
 }
 
@@ -167,25 +172,29 @@ fun SettingsDialog(
     onDismiss: () -> Unit
 ) {
     var currentCategory by remember(initialCategory) { mutableStateOf<SettingsCategory?>(initialCategory) }
+    val isDark = LocalIsDarkTheme.current
+    val accent = AppleColors.systemBlue(isDark)
+    val sheetBg = AppleColors.groupedBackground(isDark)
+    val cardBg = AppleColors.secondaryGroupedBackground(isDark)
     val reducedMotion = rememberReducedMotion()
 
     Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = sheetBg,
+            shadowElevation = 18.dp,
+            border = BorderStroke(0.75.dp, AppleColors.separator(isDark)),
             modifier = Modifier
                 .widthIn(min = 380.dp, max = 520.dp)
-                .fillMaxHeight(0.80f)
+                .fillMaxHeight(0.82f)
                 .padding(4.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                // Header (Directional iOS-style Navigation)
+                // Header (Pure iPadOS Sheet Navigation Bar)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -209,7 +218,7 @@ fun SettingsDialog(
                                 text = "Settings",
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 19.sp
+                                    fontSize = 20.sp
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -217,22 +226,22 @@ fun SettingsDialog(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { currentCategory = null }
-                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                                    .padding(vertical = 2.dp, horizontal = 2.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = accent,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = headerCat.title,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp
+                                        fontSize = 17.sp
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -242,20 +251,21 @@ fun SettingsDialog(
                         }
                     }
 
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        ),
+                        color = accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Body (Directional push/pop transition between Category List and Detail Page)
                 AnimatedContent(
@@ -286,9 +296,8 @@ fun SettingsDialog(
                             Spacer(modifier = Modifier.height(2.dp))
 
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+                                shape = RoundedCornerShape(14.dp),
+                                color = cardBg,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -297,13 +306,13 @@ fun SettingsDialog(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable { currentCategory = cat }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                .padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            // Category Icon with colored background
+                                            // Pure iOS Settings Squircle Icon Badge
                                             Box(
                                                 modifier = Modifier
-                                                    .size(36.dp)
+                                                    .size(32.dp)
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(cat.iconBg),
                                                 contentAlignment = Alignment.Center
@@ -312,7 +321,7 @@ fun SettingsDialog(
                                                     imageVector = cat.icon,
                                                     contentDescription = null,
                                                     tint = Color.White,
-                                                    modifier = Modifier.size(20.dp)
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
 
@@ -322,17 +331,17 @@ fun SettingsDialog(
                                                 Text(
                                                     text = cat.title,
                                                     style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 14.sp
+                                                        fontWeight = FontWeight.Medium,
+                                                        fontSize = 14.5.sp
                                                     ),
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                                 Text(
                                                     text = cat.subtitle,
                                                     style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontSize = 11.sp
+                                                        fontSize = 11.5.sp
                                                     ),
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -341,16 +350,16 @@ fun SettingsDialog(
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                                                 modifier = Modifier.size(13.dp)
                                             )
                                         }
 
                                         if (index < SettingsCategory.entries.size - 1) {
                                             HorizontalDivider(
-                                                modifier = Modifier.padding(start = 62.dp),
+                                                modifier = Modifier.padding(start = 58.dp),
                                                 thickness = 0.5.dp,
-                                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                                color = AppleColors.separator(isDark)
                                             )
                                         }
                                     }
@@ -441,19 +450,6 @@ fun SettingsDialog(
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Bottom Done Button
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Done", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp))
-                }
             }
         }
     }
@@ -464,12 +460,12 @@ private fun SectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 11.sp,
-            letterSpacing = 1.sp
+            letterSpacing = 0.5.sp
         ),
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 4.dp)
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 5.dp)
     )
 }
 
@@ -492,16 +488,16 @@ private fun ExpandableSettingsSection(
 
 @Composable
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    val isDark = LocalIsDarkTheme.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+        shape = RoundedCornerShape(14.dp),
+        color = AppleColors.secondaryGroupedBackground(isDark),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             content = content
         )
     }
@@ -560,10 +556,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = strictStylusMode,
-                onCheckedChange = onStrictStylusModeChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onStrictStylusModeChange
             )
         }
     }
@@ -589,10 +584,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = strokeStabilizationEnabled,
-                onCheckedChange = onStrokeStabilizationEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onStrokeStabilizationEnabledChange
             )
         }
 
@@ -613,12 +607,12 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            Slider(
+            AppleSlider(
                 value = strokeStabilizationLevel,
                 onValueChange = onStrokeStabilizationLevelChange,
                 valueRange = 0.05f..1.0f,
                 steps = 18,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
@@ -643,10 +637,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = motionPredictionEnabled,
-                onCheckedChange = onMotionPredictionEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onMotionPredictionEnabledChange
             )
         }
     }
@@ -672,10 +665,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = shapeSnappingEnabled,
-                onCheckedChange = onShapeSnappingEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onShapeSnappingEnabledChange
             )
         }
 
@@ -688,12 +680,12 @@ private fun PenStylusDetail(
                 Text("Hold Delay", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 Text("${shapeSnapDelayMs}ms", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            AppleSlider(
                 value = shapeSnapDelayMs.toFloat(),
                 onValueChange = { onShapeSnapDelayMsChange(it.roundToInt().toLong()) },
                 valueRange = 200f..1000f,
                 steps = 15,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -715,10 +707,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = holdToEraseEnabled,
-                onCheckedChange = onHoldToEraseEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onHoldToEraseEnabledChange
             )
         }
 
@@ -731,12 +722,12 @@ private fun PenStylusDetail(
                 Text("Hold Delay", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 Text("${holdToEraseDelayMs}ms", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            AppleSlider(
                 value = holdToEraseDelayMs.toFloat(),
                 onValueChange = { onHoldToEraseDelayMsChange(it.roundToInt().toLong()) },
                 valueRange = 200f..1000f,
                 steps = 15,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -758,10 +749,9 @@ private fun PenStylusDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = hoverCursorEnabled,
-                onCheckedChange = onHoverCursorEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onHoverCursorEnabledChange
             )
         }
 
@@ -1207,11 +1197,11 @@ private fun InkParamSlider(
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
         )
-        Slider(
+        AppleSlider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
             valueRange = valueRange,
-            modifier = Modifier.fillMaxWidth().height(24.dp)
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -1246,31 +1236,23 @@ private fun CanvasGridDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = gridConfig.enabled,
-                onCheckedChange = { onGridConfigChange(gridConfig.copy(enabled = it)) },
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = { onGridConfigChange(gridConfig.copy(enabled = it)) }
             )
         }
 
         ExpandableSettingsSection(visible = gridConfig.enabled) {
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                GridStyle.entries.forEach { style ->
-                    val isSelected = gridConfig.style == style
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onGridConfigChange(gridConfig.copy(style = style)) },
-                        label = { Text(style.displayName, fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f).height(32.dp)
-                    )
-                }
-            }
+            AppleSegmentedControl(
+                items = GridStyle.entries,
+                selectedItem = gridConfig.style,
+                onItemSelected = { onGridConfigChange(gridConfig.copy(style = it)) },
+                labelProvider = { it.displayName },
+                height = 32.dp
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1279,11 +1261,11 @@ private fun CanvasGridDetail(
                 Text("Spacing", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 Text("${gridConfig.spacingPx.roundToInt()}px", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            AppleSlider(
                 value = gridConfig.spacingPx,
                 onValueChange = { onGridConfigChange(gridConfig.copy(spacingPx = it)) },
                 valueRange = 24f..96f,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth()
             )
 
             Row(
@@ -1293,11 +1275,11 @@ private fun CanvasGridDetail(
                 Text("Opacity", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 Text("${(gridConfig.opacity * 100f).roundToInt()}%", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            AppleSlider(
                 value = gridConfig.opacity,
                 onValueChange = { onGridConfigChange(gridConfig.copy(opacity = it)) },
                 valueRange = 0.05f..0.60f,
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -1324,10 +1306,9 @@ private fun CanvasGridDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = showPageSeparators,
-                onCheckedChange = onShowPageSeparatorsChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onShowPageSeparatorsChange
             )
         }
 
@@ -1342,29 +1323,20 @@ private fun CanvasGridDetail(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(PageFormat.A4, PageFormat.LETTER, PageFormat.LEGAL_14).forEach { format ->
-                    val isSelected = pageFormat == format
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onPageFormatChange(format) },
-                        label = {
-                            Text(
-                                when (format) {
-                                    PageFormat.A4 -> "A4"
-                                    PageFormat.LETTER -> "Letter"
-                                    PageFormat.LEGAL_14 -> "Legal 14"
-                                },
-                                fontSize = 12.sp
-                            )
-                        },
-                        modifier = Modifier.weight(1f).height(32.dp)
-                    )
-                }
-            }
+            val paperFormats = listOf(PageFormat.A4, PageFormat.LETTER, PageFormat.LEGAL_14)
+            AppleSegmentedControl(
+                items = paperFormats,
+                selectedItem = pageFormat,
+                onItemSelected = onPageFormatChange,
+                labelProvider = { format ->
+                    when (format) {
+                        PageFormat.A4 -> "A4"
+                        PageFormat.LETTER -> "Letter"
+                        PageFormat.LEGAL_14 -> "Legal 14"
+                    }
+                },
+                height = 32.dp
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1374,20 +1346,13 @@ private fun CanvasGridDetail(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PdfMargin.entries.forEach { m ->
-                    val isSelected = margin == m
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onMarginChange(m) },
-                        label = { Text(m.shortName, fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f).height(32.dp)
-                    )
-                }
-            }
+            AppleSegmentedControl(
+                items = PdfMargin.entries,
+                selectedItem = margin,
+                onItemSelected = onMarginChange,
+                labelProvider = { it.shortName },
+                height = 32.dp
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
             val worldH = app.goodboy13.bignotes.core.export.PdfPagePaginator.getWorldPageHeight(pageFormat, margin.marginPt)
@@ -1424,10 +1389,9 @@ private fun GesturesDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = multiFingerGesturesEnabled,
-                onCheckedChange = onMultiFingerGesturesEnabledChange,
-                modifier = Modifier.scale(0.8f)
+                onCheckedChange = onMultiFingerGesturesEnabledChange
             )
         }
 
@@ -1531,9 +1495,14 @@ private fun HelpGuideDetail() {
             description = "Type keywords into the sidebar to search notes offline and jump directly to highlighted matches on canvas."
         )
         HelpItemCard(
+            icon = Icons.Default.Tune,
+            title = "Pen & Ink Tuning",
+            description = "Hold any pen tool in the floating toolbar to tune ink dilution, capillary bleed, stabilization, and curves live."
+        )
+        HelpItemCard(
             icon = Icons.Default.Share,
             title = "PDF & Markdown Export",
-            description = "Tap Share in the toolbar or swipe right on a note to export searchable paginated PDFs or formatted Markdown."
+            description = "Swipe right on any note in the sidebar to export searchable paginated PDFs or formatted Markdown."
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -1555,10 +1524,10 @@ private fun HelpItemCard(
     title: String,
     description: String
 ) {
+    val isDark = LocalIsDarkTheme.current
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)),
+        shape = RoundedCornerShape(14.dp),
+        color = AppleColors.secondaryGroupedBackground(isDark),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1685,11 +1654,10 @@ private fun BackupDetail(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
-            Switch(
+            AppleToggleSwitch(
                 checked = autoBackupEnabled && isBackupFolderConfigured,
                 onCheckedChange = onAutoBackupEnabledChange,
-                enabled = isBackupFolderConfigured,
-                modifier = Modifier.scale(0.8f)
+                enabled = isBackupFolderConfigured
             )
         }
     }
@@ -1761,10 +1729,10 @@ private fun HandwritingDetail(
             color = MaterialTheme.colorScheme.primary
         )
 
+        val isDark = LocalIsDarkTheme.current
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+            shape = RoundedCornerShape(14.dp),
+            color = AppleColors.secondaryGroupedBackground(isDark),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

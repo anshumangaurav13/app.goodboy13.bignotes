@@ -16,21 +16,24 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 
 /**
- * Centralized UI motion tokens grounded in Disney's 12 Animation Principles:
- * - Natural deceleration (EaseOutNatural) for entering panels & popovers
- * - Snappy detents (EaseSnappy) for toggles & selections
- * - Expressive spring physics for tactile drag/release & radial bloom
+ * Centralized UI motion tokens grounded in Disney's 12 Animation Principles
+ * tuned to Apple iOS / iPadOS spring & curve physics:
+ * - Natural deceleration (EaseOutNatural / EaseIOSDefault) for entering panels & popovers
+ * - Snappy detents (EaseSnappy) for color & hairline transitions
+ * - Expressive iOS spring physics for tactile drag/release, segmented thumbs, and radial bloom
  * - Reduced-motion respect via Android's global ANIMATOR_DURATION_SCALE
  */
 object BigNotesMotion {
-    // Timing budgets (kept strictly <= 300ms for navigational/tool UI)
-    const val MICRO_MS = 140
-    const val STANDARD_MS = 220
-    const val CONTAINER_MS = 250
+    // Timing budgets (kept strictly <= 360ms for navigational/tool UI)
+    const val MICRO_MS = 135
+    const val STANDARD_MS = 240
+    const val CONTAINER_MS = 280
+    const val IOS_SHEET_MS = 300
     const val CALM_PULSE_MS = 650
 
     // Production easing curves
     val EaseOutNatural = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+    val EaseIOSDefault = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
     val EaseSnappy = CubicBezierEasing(0.40f, 0.0f, 0.20f, 1.0f)
     val EaseInNatural = CubicBezierEasing(0.70f, 0.0f, 0.84f, 0.0f)
     val EaseOvershoot = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1.0f)
@@ -39,7 +42,7 @@ object BigNotesMotion {
         if (reducedMotion) snap() else tween(durationMillis = durationMs, easing = EaseSnappy)
 
     fun <T> enterTween(durationMs: Int = STANDARD_MS, reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else tween(durationMillis = durationMs, easing = EaseOutNatural)
+        if (reducedMotion) snap() else tween(durationMillis = durationMs, easing = EaseIOSDefault)
 
     fun <T> exitTween(durationMs: Int = MICRO_MS, reducedMotion: Boolean = false): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = durationMs, easing = EaseInNatural)
@@ -47,6 +50,20 @@ object BigNotesMotion {
     fun <T> tactileSpring(
         dampingRatio: Float = 0.76f,
         stiffness: Float = Spring.StiffnessMediumLow,
+        reducedMotion: Boolean = false
+    ): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+    fun <T> iosSpring(
+        dampingRatio: Float = 0.78f,
+        stiffness: Float = 420f,
+        reducedMotion: Boolean = false
+    ): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+    fun <T> iosBouncySpring(
+        dampingRatio: Float = 0.62f,
+        stiffness: Float = 480f,
         reducedMotion: Boolean = false
     ): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness)
@@ -73,6 +90,7 @@ fun rememberReducedMotion(): Boolean {
 
 /**
  * Applies tactile press compression (Squash & Stretch) and optional selection overshoot.
+ * Also applies subtle Apple-style highlight opacity on press.
  */
 @Composable
 fun Modifier.tactileScale(
@@ -82,21 +100,42 @@ fun Modifier.tactileScale(
     selectedScale: Float = 1.06f,
     reducedMotion: Boolean = rememberReducedMotion()
 ): Modifier {
-    val targetScale = when {
-        isPressed -> pressedScale
+    val targetScaleX = when {
+        isPressed -> pressedScale * 1.02f // Subtle volume-conserving horizontal squash
         isSelected -> selectedScale
         else -> 1.0f
     }
-    val scale by animateFloatAsState(
-        targetValue = targetScale,
+    val targetScaleY = when {
+        isPressed -> pressedScale * 0.98f
+        isSelected -> selectedScale
+        else -> 1.0f
+    }
+    val targetAlpha = if (isPressed) 0.84f else 1.0f
+
+    val scaleX by animateFloatAsState(
+        targetValue = targetScaleX,
         animationSpec = if (reducedMotion) snap() else spring(
             dampingRatio = 0.58f,
             stiffness = Spring.StiffnessMedium
         ),
-        label = "tactileScale"
+        label = "tactileScaleX"
+    )
+    val scaleY by animateFloatAsState(
+        targetValue = targetScaleY,
+        animationSpec = if (reducedMotion) snap() else spring(
+            dampingRatio = 0.58f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tactileScaleY"
+    )
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = BigNotesMotion.snappyTween(90, reducedMotion),
+        label = "tactileAlpha"
     )
     return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        this.scaleX = scaleX
+        this.scaleY = scaleY
+        this.alpha = alpha
     }
 }

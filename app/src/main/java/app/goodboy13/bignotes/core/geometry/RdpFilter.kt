@@ -10,6 +10,25 @@ object RdpFilter {
      */
     fun simplify(points: List<StrokePoint>, epsilon: Float = 0.8f): List<StrokePoint> {
         if (points.size <= 2) return points
+        if (NativeStrokeTessellator.isAvailable) {
+            val n = points.size
+            val xy = FloatArray(n * 2)
+            for (i in 0 until n) {
+                val pt = points[i]
+                xy[i * 2] = pt.x
+                xy[i * 2 + 1] = pt.y
+            }
+            val indices = NativeStrokeTessellator.nativeRdpSimplify(xy, n, epsilon)
+            if (indices != null && indices.isNotEmpty()) {
+                val result = ArrayList<StrokePoint>(indices.size)
+                for (idx in indices) {
+                    if (idx in points.indices) {
+                        result.add(points[idx])
+                    }
+                }
+                if (result.isNotEmpty()) return result
+            }
+        }
         val keep = BooleanArray(points.size) { false }
         keep[0] = true
         keep[points.size - 1] = true

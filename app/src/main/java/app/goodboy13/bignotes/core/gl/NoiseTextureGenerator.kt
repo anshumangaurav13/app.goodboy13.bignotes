@@ -79,6 +79,11 @@ object NoiseTextureGenerator {
      * Generates a byte array representing raw 8-bit paper tooth noise (Velvet Soft).
      */
     fun generateRawNoise(): ByteArray {
+        if (app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.isAvailable) {
+            app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.nativeGeneratePaperNoiseBytes(false)?.let {
+                if (it.size == TEXTURE_SIZE * TEXTURE_SIZE) return it
+            }
+        }
         val raw = ByteArray(TEXTURE_SIZE * TEXTURE_SIZE)
         val floatBuffer = FloatArray(TEXTURE_SIZE * TEXTURE_SIZE)
         var minVal = Float.MAX_VALUE
@@ -118,6 +123,11 @@ object NoiseTextureGenerator {
      * cellulose fiber streaks (G) for multi-scale shading and zoom-stable mipmaps.
      */
     fun generateMultiScaleRgNoise(): ByteArray {
+        if (app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.isAvailable) {
+            app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.nativeGeneratePaperNoiseBytes(true)?.let {
+                if (it.size == TEXTURE_SIZE * TEXTURE_SIZE * 2) return it
+            }
+        }
         val pixelCount = TEXTURE_SIZE * TEXTURE_SIZE
         val coarseBuf = FloatArray(pixelCount)
         val fiberBuf = FloatArray(pixelCount)
@@ -178,9 +188,14 @@ object NoiseTextureGenerator {
      * with mipmaps for zoom-invariant sharpness.
      */
     fun createPaperToothTexture(): Int {
-        val rawData = generateMultiScaleRgNoise()
-        val buffer = ByteBuffer.allocateDirect(rawData.size).order(ByteOrder.nativeOrder())
-        buffer.put(rawData)
+        val byteSize = TEXTURE_SIZE * TEXTURE_SIZE * 2
+        val buffer = ByteBuffer.allocateDirect(byteSize).order(ByteOrder.nativeOrder())
+        val filledNative = app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.isAvailable &&
+            app.goodboy13.bignotes.core.geometry.NativeStrokeTessellator.nativeGeneratePaperNoise(buffer, true)
+        if (!filledNative) {
+            val rawData = generateMultiScaleRgNoise()
+            buffer.put(rawData)
+        }
         buffer.position(0)
 
         val textures = IntArray(1)

@@ -2,9 +2,9 @@ package app.goodboy13.bignotes.ui.toolbar
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -26,12 +26,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -42,9 +45,12 @@ import app.goodboy13.bignotes.core.model.BezierControlPoints
 import app.goodboy13.bignotes.core.model.InkBleedConfig
 import app.goodboy13.bignotes.core.model.PressureCurveDefaults
 import app.goodboy13.bignotes.core.model.VelocityCurveDefaults
+import app.goodboy13.bignotes.ui.components.AppleGlassSurface
+import app.goodboy13.bignotes.ui.theme.AppleColors
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.CustomIcons
 import app.goodboy13.bignotes.ui.theme.InkColorItem
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import app.goodboy13.bignotes.ui.theme.tactileScale
 import kotlin.math.roundToInt
@@ -57,8 +63,9 @@ enum class DockEdge {
 }
 
 /**
- * Collapsible Floating Toolbar that morphs cleanly between horizontal (TOP/BOTTOM)
- * and vertical (LEFT/RIGHT) layouts via a shared [ToolbarContent] body.
+ * Pure Apple PencilKit-inspired collapsible floating toolbar that morphs cleanly
+ * between horizontal (TOP/BOTTOM) and vertical (LEFT/RIGHT) layouts.
+ * Pen settings / live tuning is opened by holding any writing pen tool.
  */
 @Composable
 fun FloatingNoteToolbar(
@@ -71,8 +78,6 @@ fun FloatingNoteToolbar(
     paletteColors: List<InkColorItem>,
     selectedColorIndex: Int,
     onColorSelect: (Int) -> Unit,
-    onCustomColorSelected: ((Long) -> Unit)? = null,
-    onActivateEyedropper: (() -> Unit)? = null,
     zoomScale: Float,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -104,6 +109,7 @@ fun FloatingNoteToolbar(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
 
     val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
     val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
@@ -181,10 +187,16 @@ fun FloatingNoteToolbar(
     val animatedOffset by animateOffsetAsState(
         targetValue = if (isDragging) liveDragOffset else snappedTargetOffset,
         animationSpec = if (isDragging || reducedMotion) snap() else spring(
-            stiffness = Spring.StiffnessMedium,
-            dampingRatio = 0.82f
+            stiffness = 440f,
+            dampingRatio = 0.78f
         ),
         label = "FloatingToolbarPositionAnimation"
+    )
+
+    val toolbarDragScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.03f else 1.0f,
+        animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion),
+        label = "FloatingToolbarDragScale"
     )
 
     var lastValidAnchor by remember { mutableStateOf(Offset.Zero) }
@@ -193,6 +205,7 @@ fun FloatingNoteToolbar(
     }
 
     val onDragStartHandler = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         isDragging = true
         liveDragOffset = animatedOffset
         isRadialOpen = false
@@ -232,6 +245,7 @@ fun FloatingNoteToolbar(
         } else {
             (centerY / screenHeightPx).coerceIn(0.15f, 0.85f)
         }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDockStateChanged(dockEdge, posFraction, isCollapsed)
     }
 
@@ -252,13 +266,11 @@ fun FloatingNoteToolbar(
             )
         }
 
-        // Unified Floating Toolbar Pill
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
-            shadowElevation = 8.dp,
-            tonalElevation = 3.dp,
+        // Unified Pure Apple Frosted Glass Toolbar Pill
+        AppleGlassSurface(
+            shape = RoundedCornerShape(26.dp),
+            elevation = if (isDragging) 16.dp else 10.dp,
+            alpha = 0.92f,
             modifier = Modifier
                 .offset {
                     IntOffset(
@@ -266,13 +278,17 @@ fun FloatingNoteToolbar(
                         animatedOffset.y.roundToInt()
                     )
                 }
+                .graphicsLayer {
+                    scaleX = toolbarDragScale
+                    scaleY = toolbarDragScale
+                }
                 .onSizeChanged { toolbarSizePx = it }
         ) {
             Box(
                 modifier = Modifier.animateContentSize(
-                    animationSpec = BigNotesMotion.tactileSpring(
-                        dampingRatio = 0.82f,
-                        stiffness = Spring.StiffnessMedium,
+                    animationSpec = BigNotesMotion.iosSpring(
+                        dampingRatio = 0.78f,
+                        stiffness = 440f,
                         reducedMotion = reducedMotion
                     )
                 )
@@ -300,8 +316,7 @@ fun FloatingNoteToolbar(
                         canUndo = canUndo,
                         canRedo = canRedo,
                         zoomScale = zoomScale,
-                        isTuningOpen = isTuningOpen,
-                        hasTuningControls = onInkBleedConfigChange != null,
+                        dockEdge = dockEdge,
                         onToolChange = { tool ->
                             isRadialOpen = false
                             onToolChange(tool)
@@ -309,8 +324,10 @@ fun FloatingNoteToolbar(
                         onSelectOrToggleRadial = { tool ->
                             isTuningOpen = false
                             if (activeTool != tool) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToolChange(tool)
                             } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 isRadialOpen = !isRadialOpen
                             }
                         },
@@ -323,16 +340,12 @@ fun FloatingNoteToolbar(
                             isTuningOpen = false
                             isRadialOpen = !isRadialOpen
                         },
-                        onOpenTuning = {
+                        onLongClickTool = { tool ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             isRadialOpen = false
-                            if (onInkBleedConfigChange != null) {
-                                isTuningOpen = !isTuningOpen
-                            } else {
-                                onOpenPenSettings?.invoke()
+                            if (activeTool != tool) {
+                                onToolChange(tool)
                             }
-                        },
-                        onLongClickTool = {
-                            isRadialOpen = false
                             if (onInkBleedConfigChange != null) {
                                 isTuningOpen = true
                             } else {
@@ -349,6 +362,7 @@ fun FloatingNoteToolbar(
                         onResetZoom = onResetZoom,
                         onInsertImage = onInsertImage,
                         onSetCollapsed = { collapsed ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             isCollapsed = collapsed
                             isRadialOpen = false
                             if (collapsed) isTuningOpen = false
@@ -360,14 +374,14 @@ fun FloatingNoteToolbar(
                 if (isHorizontal) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         innerContent()
                     }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 8.dp)
                     ) {
                         innerContent()
                     }
@@ -375,7 +389,7 @@ fun FloatingNoteToolbar(
             }
         }
 
-        // Anchored Non-Modal Live Canvas Tuning Popover (Ink & Bleed + Pen & Feel)
+        // Anchored Non-Modal Live Canvas Tuning Popover (Opened by holding a pen tool)
         if (onInkBleedConfigChange != null && toolbarSizePx != IntSize.Zero) {
             InkPenTuningPopover(
                 visible = isTuningOpen && !isRadialOpen,
@@ -402,7 +416,7 @@ fun FloatingNoteToolbar(
             )
         }
 
-        // Radial Dual-Arc Satellite Color/Size Flyout
+        // Adaptive Apple Color & Size Box Popover
         if (lastValidAnchor != Offset.Zero) {
             RadialColorSizeFlyout(
                 visible = isRadialOpen && activeToolAnchor != Offset.Zero,
@@ -411,8 +425,6 @@ fun FloatingNoteToolbar(
                 paletteColors = paletteColors,
                 selectedColorIndex = selectedColorIndex,
                 onColorSelect = onColorSelect,
-                onCustomColorSelected = onCustomColorSelected,
-                onActivateEyedropper = onActivateEyedropper,
                 strokeSize = strokeSize,
                 onStrokeSizeChange = onStrokeSizeChange,
                 isEraser = activeTool == ActiveTool.PRECISION_ERASER,
@@ -438,14 +450,12 @@ private fun ToolbarBody(
     canUndo: Boolean,
     canRedo: Boolean,
     zoomScale: Float,
-    isTuningOpen: Boolean,
-    hasTuningControls: Boolean,
+    dockEdge: DockEdge,
     onToolChange: (ActiveTool) -> Unit,
     onSelectOrToggleRadial: (ActiveTool) -> Unit,
     onEraserModeSwitch: (ActiveTool) -> Unit,
     onToggleRadial: () -> Unit,
-    onOpenTuning: () -> Unit,
-    onLongClickTool: () -> Unit,
+    onLongClickTool: (ActiveTool) -> Unit,
     onCollapsedAnchor: (Offset) -> Unit,
     onFountainAnchor: (Offset) -> Unit,
     onPencilAnchor: (Offset) -> Unit,
@@ -457,7 +467,8 @@ private fun ToolbarBody(
     onInsertImage: (() -> Unit)?,
     onSetCollapsed: (Boolean) -> Unit
 ) {
-    val gapModifier = if (isHorizontal) Modifier.width(4.dp) else Modifier.height(4.dp)
+    val isDark = LocalIsDarkTheme.current
+    val gapModifier = if (isHorizontal) Modifier.width(3.dp) else Modifier.height(3.dp)
     val smallGapModifier = if (isHorizontal) Modifier.width(2.dp) else Modifier.height(2.dp)
 
     if (isCollapsed) {
@@ -465,9 +476,10 @@ private fun ToolbarBody(
             tool = lastWritingTool,
             isActive = activeTool == lastWritingTool,
             currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
+            dockEdge = dockEdge,
             onToolClick = { onSelectOrToggleRadial(lastWritingTool) },
             onPositioned = onCollapsedAnchor,
-            onLongClick = onLongClickTool
+            onLongClick = { onLongClickTool(lastWritingTool) }
         )
 
         Spacer(modifier = gapModifier)
@@ -475,6 +487,7 @@ private fun ToolbarBody(
         EraserButton(
             activeTool = activeTool,
             lastEraserMode = lastEraserMode,
+            dockEdge = dockEdge,
             onModeSwitch = onEraserModeSwitch,
             onPositioned = onEraserAnchor,
             onToggleRadial = onToggleRadial
@@ -492,120 +505,95 @@ private fun ToolbarBody(
 
         Spacer(modifier = gapModifier)
 
-        IconButton(
+        AppleToolbarIconButton(
+            icon = Icons.Default.UnfoldMore,
+            contentDescription = "Expand Toolbar",
             onClick = { onSetCollapsed(false) },
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.UnfoldMore,
-                contentDescription = "Expand Toolbar",
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
+            iconSize = 18.dp,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+        )
     } else {
         WritingToolButton(
             tool = ActiveTool.FOUNTAIN_PEN,
             isActive = activeTool == ActiveTool.FOUNTAIN_PEN,
             currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
+            dockEdge = dockEdge,
             onToolClick = { onSelectOrToggleRadial(ActiveTool.FOUNTAIN_PEN) },
             onPositioned = onFountainAnchor,
-            onLongClick = onLongClickTool
+            onLongClick = { onLongClickTool(ActiveTool.FOUNTAIN_PEN) }
         )
+
+        Spacer(modifier = smallGapModifier)
 
         WritingToolButton(
             tool = ActiveTool.PENCIL,
             isActive = activeTool == ActiveTool.PENCIL,
             currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
+            dockEdge = dockEdge,
             onToolClick = { onSelectOrToggleRadial(ActiveTool.PENCIL) },
             onPositioned = onPencilAnchor,
-            onLongClick = onLongClickTool
+            onLongClick = { onLongClickTool(ActiveTool.PENCIL) }
         )
+
+        Spacer(modifier = smallGapModifier)
 
         WritingToolButton(
             tool = ActiveTool.HIGHLIGHTER,
             isActive = activeTool == ActiveTool.HIGHLIGHTER,
             currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Yellow,
+            dockEdge = dockEdge,
             onToolClick = { onSelectOrToggleRadial(ActiveTool.HIGHLIGHTER) },
             onPositioned = onHighlighterAnchor,
-            onLongClick = onLongClickTool
+            onLongClick = { onLongClickTool(ActiveTool.HIGHLIGHTER) }
         )
+
+        Spacer(modifier = smallGapModifier)
 
         EraserButton(
             activeTool = activeTool,
             lastEraserMode = lastEraserMode,
+            dockEdge = dockEdge,
             onModeSwitch = onEraserModeSwitch,
             onPositioned = onEraserAnchor,
             onToggleRadial = onToggleRadial
         )
 
+        Spacer(modifier = smallGapModifier)
+
         // Lasso
         val isLasso = activeTool == ActiveTool.LASSO
-        IconButton(
-            onClick = { onToolChange(ActiveTool.LASSO) },
-            colors = if (isLasso) {
-                IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    contentColor = MaterialTheme.colorScheme.primary
-                )
-            } else IconButtonDefaults.iconButtonColors(),
-            modifier = Modifier.size(36.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Gesture,
-                contentDescription = "Lasso Selection",
-                modifier = Modifier.size(20.dp),
-                tint = if (isLasso) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-            )
-        }
-
-        // Ink & Feel Live Popover Toggle
-        if (hasTuningControls) {
-            IconButton(
-                onClick = onOpenTuning,
-                colors = if (isTuningOpen) {
-                    IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        contentColor = MaterialTheme.colorScheme.primary
-                    )
-                } else IconButtonDefaults.iconButtonColors(),
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Tune,
-                    contentDescription = "Ink & Pen Feel",
-                    modifier = Modifier.size(19.dp),
-                    tint = if (isTuningOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-            }
-        }
+        AppleToolbarIconButton(
+            icon = Icons.Default.Gesture,
+            contentDescription = "Lasso Selection",
+            isSelected = isLasso,
+            onClick = { onToolChange(ActiveTool.LASSO) }
+        )
 
         // Insert Image
         if (onInsertImage != null) {
-            IconButton(
-                onClick = onInsertImage,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AddPhotoAlternate,
-                    contentDescription = "Insert Image",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-            }
+            Spacer(modifier = smallGapModifier)
+            AppleToolbarIconButton(
+                icon = Icons.Default.AddPhotoAlternate,
+                contentDescription = "Insert Image",
+                onClick = onInsertImage
+            )
         }
 
         if (isHorizontal) {
-            VerticalDivider(
-                modifier = Modifier.height(22.dp).padding(horizontal = 4.dp),
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .width(0.75.dp)
+                    .height(20.dp)
+                    .background(AppleColors.separator(isDark))
             )
         } else {
-            HorizontalDivider(
-                modifier = Modifier.width(22.dp).padding(vertical = 4.dp),
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 6.dp)
+                    .height(0.75.dp)
+                    .width(20.dp)
+                    .background(AppleColors.separator(isDark))
             )
         }
 
@@ -621,17 +609,13 @@ private fun ToolbarBody(
         ZoomIndicator(zoomScale = zoomScale, onResetZoom = onResetZoom)
         Spacer(modifier = smallGapModifier)
 
-        IconButton(
+        AppleToolbarIconButton(
+            icon = Icons.Default.UnfoldLess,
+            contentDescription = "Collapse Toolbar",
             onClick = { onSetCollapsed(true) },
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.UnfoldLess,
-                contentDescription = "Collapse Toolbar",
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
+            iconSize = 18.dp,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        )
     }
 }
 
@@ -642,9 +626,12 @@ private fun DragHandle(
     onDragDelta: (Offset) -> Unit,
     onDragEnd: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val pillColor = if (isDark) Color.White.copy(alpha = 0.25f) else Color(0xFF3C3C43).copy(alpha = 0.25f)
+
     Box(
         modifier = Modifier
-            .size(if (isHorizontal) 20.dp else 36.dp, if (isHorizontal) 36.dp else 20.dp)
+            .size(if (isHorizontal) 16.dp else 36.dp, if (isHorizontal) 36.dp else 16.dp)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { onDragStart() },
@@ -658,11 +645,81 @@ private fun DragHandle(
             },
         contentAlignment = Alignment.Center
     ) {
+        Box(
+            modifier = Modifier
+                .size(
+                    width = if (isHorizontal) 4.dp else 20.dp,
+                    height = if (isHorizontal) 20.dp else 4.dp
+                )
+                .clip(CircleShape)
+                .background(pillColor)
+        )
+    }
+}
+
+@Composable
+private fun AppleToolbarIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    isSelected: Boolean = false,
+    enabled: Boolean = true,
+    iconSize: androidx.compose.ui.unit.Dp = 19.dp,
+    tint: Color? = null
+) {
+    val isDark = LocalIsDarkTheme.current
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val accent = AppleColors.systemBlue(isDark)
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
+        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
+        label = "toolbarIconBg"
+    )
+    val iconColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
+            isSelected -> accent
+            tint != null -> tint
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+        },
+        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
+        label = "toolbarIconTint"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .tactileScale(
+                isPressed = isPressed && enabled,
+                isSelected = isSelected,
+                pressedScale = 0.88f,
+                selectedScale = 1.04f,
+                reducedMotion = reducedMotion
+            )
+            .clip(CircleShape)
+            .background(bgColor)
+            .then(
+                if (enabled) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
         Icon(
-            imageVector = Icons.Default.DragIndicator,
-            contentDescription = "Drag to dock",
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.40f),
-            modifier = Modifier.size(18.dp)
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconColor,
+            modifier = Modifier.size(iconSize)
         )
     }
 }
@@ -673,10 +730,12 @@ private fun WritingToolButton(
     tool: ActiveTool,
     isActive: Boolean,
     currentColor: Color,
+    dockEdge: DockEdge,
     onToolClick: () -> Unit,
     onPositioned: (Offset) -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
+    val isDark = LocalIsDarkTheme.current
     val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -688,41 +747,64 @@ private fun WritingToolButton(
         else -> CustomIcons.FountainPen
     }
 
+    val accent = AppleColors.systemBlue(isDark)
     val containerBg by animateColorAsState(
-        targetValue = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+        targetValue = if (isActive) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
         animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
         label = "writingToolBg"
     )
     val iconTint by animateColorAsState(
-        targetValue = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+        targetValue = if (isActive) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
         animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
         label = "writingToolTint"
     )
     val pipScale by animateFloatAsState(
         targetValue = if (isActive) 1f else 0f,
-        animationSpec = BigNotesMotion.tactileSpring(
-            dampingRatio = 0.55f,
-            stiffness = Spring.StiffnessMedium,
-            reducedMotion = reducedMotion
-        ),
+        animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion),
         label = "writingToolPipScale"
     )
+    val liftAmount by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = BigNotesMotion.iosBouncySpring(dampingRatio = 0.65f, stiffness = 460f, reducedMotion = reducedMotion),
+        label = "writingToolLift"
+    )
+
+    val liftPx = with(LocalDensity.current) { 2.5.dp.toPx() } * liftAmount
+    val liftOffsetX = when (dockEdge) {
+        DockEdge.LEFT -> liftPx
+        DockEdge.RIGHT -> -liftPx
+        else -> 0f
+    }
+    val liftOffsetY = when (dockEdge) {
+        DockEdge.TOP -> liftPx
+        DockEdge.BOTTOM -> -liftPx
+        else -> 0f
+    }
 
     Box(
         modifier = Modifier
             .size(36.dp)
+            .graphicsLayer {
+                translationX = liftOffsetX
+                translationY = liftOffsetY
+            }
             .tactileScale(
                 isPressed = isPressed,
                 isSelected = isActive,
-                pressedScale = 0.88f,
-                selectedScale = 1.05f,
+                pressedScale = 0.87f,
+                selectedScale = 1.07f,
                 reducedMotion = reducedMotion
             )
             .clip(CircleShape)
             .background(containerBg)
+            .then(
+                if (isActive) {
+                    Modifier.border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+                } else Modifier
+            )
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = ripple(bounded = true),
+                indication = null,
                 onClick = onToolClick,
                 onLongClick = onLongClick
             )
@@ -736,23 +818,24 @@ private fun WritingToolButton(
             Icon(
                 imageVector = icon,
                 contentDescription = tool.name,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
                 tint = iconTint
             )
 
-            // Active Color Pip Dot (secondary action pop)
+            // Active Color Pip Dot (secondary action pop with crisp white halo)
             if (pipScale > 0.01f) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(7.5.dp)
                         .align(Alignment.BottomEnd)
-                        .offset(x = 2.dp, y = 2.dp)
+                        .offset(x = 2.5.dp, y = 2.5.dp)
                         .graphicsLayer {
                             scaleX = pipScale
                             scaleY = pipScale
                         }
                         .clip(CircleShape)
                         .background(currentColor)
+                        .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
                 )
             }
         }
@@ -763,39 +846,68 @@ private fun WritingToolButton(
 private fun EraserButton(
     activeTool: ActiveTool,
     lastEraserMode: ActiveTool,
+    dockEdge: DockEdge,
     onModeSwitch: (ActiveTool) -> Unit,
     onPositioned: (Offset) -> Unit = {},
     onToggleRadial: () -> Unit = {}
 ) {
+    val isDark = LocalIsDarkTheme.current
     val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
     val isPrecision = activeTool == ActiveTool.PRECISION_ERASER
     val isStrokeEraser = activeTool == ActiveTool.WHOLE_STROKE_ERASER
     val isEraserActive = isPrecision || isStrokeEraser
     var isPressed by remember { mutableStateOf(false) }
 
+    val accent = AppleColors.systemBlue(isDark)
     val containerBg by animateColorAsState(
-        targetValue = if (isEraserActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+        targetValue = if (isEraserActive) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
         animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
         label = "eraserBg"
     )
     val iconTint by animateColorAsState(
-        targetValue = if (isEraserActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+        targetValue = if (isEraserActive) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
         animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
         label = "eraserTint"
     )
+    val liftAmount by animateFloatAsState(
+        targetValue = if (isEraserActive) 1f else 0f,
+        animationSpec = BigNotesMotion.iosBouncySpring(dampingRatio = 0.65f, stiffness = 460f, reducedMotion = reducedMotion),
+        label = "eraserLift"
+    )
+    val liftPx = with(LocalDensity.current) { 2.5.dp.toPx() } * liftAmount
+    val liftOffsetX = when (dockEdge) {
+        DockEdge.LEFT -> liftPx
+        DockEdge.RIGHT -> -liftPx
+        else -> 0f
+    }
+    val liftOffsetY = when (dockEdge) {
+        DockEdge.TOP -> liftPx
+        DockEdge.BOTTOM -> -liftPx
+        else -> 0f
+    }
 
     Box(
         modifier = Modifier
             .size(36.dp)
+            .graphicsLayer {
+                translationX = liftOffsetX
+                translationY = liftOffsetY
+            }
             .tactileScale(
                 isPressed = isPressed,
                 isSelected = isEraserActive,
-                pressedScale = 0.88f,
-                selectedScale = 1.05f,
+                pressedScale = 0.87f,
+                selectedScale = 1.07f,
                 reducedMotion = reducedMotion
             )
             .clip(CircleShape)
             .background(containerBg)
+            .then(
+                if (isEraserActive) {
+                    Modifier.border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+                } else Modifier
+            )
             .onGloballyPositioned { coords ->
                 val bounds = coords.boundsInRoot()
                 onPositioned(Offset(bounds.left + bounds.width / 2f, bounds.top + bounds.height / 2f))
@@ -808,6 +920,7 @@ private fun EraserButton(
                         isPressed = false
                     },
                     onTap = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (!isEraserActive) {
                             onModeSwitch(lastEraserMode)
                         } else if (isPrecision) {
@@ -817,6 +930,7 @@ private fun EraserButton(
                         }
                     },
                     onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         val nextMode = if (isStrokeEraser) ActiveTool.PRECISION_ERASER else ActiveTool.WHOLE_STROKE_ERASER
                         onModeSwitch(nextMode)
                     }
@@ -827,14 +941,14 @@ private fun EraserButton(
         Icon(
             imageVector = if (isStrokeEraser) Icons.Default.DeleteSweep else Icons.Default.AutoFixNormal,
             contentDescription = if (isStrokeEraser) "Stroke Eraser (Long press to switch)" else "Partial Eraser (Tap for sizes, long press to switch)",
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
             tint = iconTint
         )
         if (isEraserActive) {
             Text(
                 text = if (isStrokeEraser) "S" else "P",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Black),
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                color = accent,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = (-3).dp, y = (-2).dp)
@@ -853,59 +967,37 @@ private fun UndoRedoButtons(
 ) {
     if (isHorizontal) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
+            AppleToolbarIconButton(
+                icon = Icons.AutoMirrored.Filled.Undo,
+                contentDescription = "Undo",
                 onClick = onUndo,
                 enabled = canUndo,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Undo,
-                    contentDescription = "Undo",
-                    tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-
-            IconButton(
+                iconSize = 17.dp
+            )
+            AppleToolbarIconButton(
+                icon = Icons.AutoMirrored.Filled.Redo,
+                contentDescription = "Redo",
                 onClick = onRedo,
                 enabled = canRedo,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Redo,
-                    contentDescription = "Redo",
-                    tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
+                iconSize = 17.dp
+            )
         }
     } else {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            IconButton(
+            AppleToolbarIconButton(
+                icon = Icons.AutoMirrored.Filled.Undo,
+                contentDescription = "Undo",
                 onClick = onUndo,
                 enabled = canUndo,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Undo,
-                    contentDescription = "Undo",
-                    tint = if (canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-
-            IconButton(
+                iconSize = 17.dp
+            )
+            AppleToolbarIconButton(
+                icon = Icons.AutoMirrored.Filled.Redo,
+                contentDescription = "Redo",
                 onClick = onRedo,
                 enabled = canRedo,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Redo,
-                    contentDescription = "Redo",
-                    tint = if (canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
+                iconSize = 17.dp
+            )
         }
     }
 }
@@ -915,24 +1007,40 @@ private fun ZoomIndicator(
     zoomScale: Float,
     onResetZoom: (() -> Unit)?
 ) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)),
+    val isDark = LocalIsDarkTheme.current
+    val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    Box(
         modifier = Modifier
-            .then(
-                if (onResetZoom != null) Modifier.clickable { onResetZoom() } else Modifier
+            .tactileScale(
+                isPressed = isPressed && onResetZoom != null,
+                pressedScale = 0.92f,
+                reducedMotion = reducedMotion
             )
-            .padding(horizontal = 2.dp)
+            .clip(CircleShape)
+            .background(AppleColors.fillTertiary(isDark))
+            .then(
+                if (onResetZoom != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onResetZoom
+                    )
+                } else Modifier
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = "${(zoomScale * 100f).roundToInt()}%",
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
         )
     }
 }

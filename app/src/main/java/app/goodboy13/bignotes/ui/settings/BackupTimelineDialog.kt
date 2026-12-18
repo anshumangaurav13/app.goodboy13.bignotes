@@ -35,7 +35,10 @@ import app.goodboy13.bignotes.core.storage.BackupManager
 import app.goodboy13.bignotes.core.storage.SnapshotManifest
 import app.goodboy13.bignotes.core.storage.SnapshotNoteEntry
 import app.goodboy13.bignotes.core.storage.TimelineSnapshotSummary
+import app.goodboy13.bignotes.ui.components.AppleCloseButton
+import app.goodboy13.bignotes.ui.theme.AppleColors
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
+import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -109,12 +112,17 @@ fun BackupTimelineDialog(
         }
     }
 
+    val isDark = LocalIsDarkTheme.current
+    val accent = AppleColors.systemBlue(isDark)
+    val sheetBg = AppleColors.groupedBackground(isDark)
+    val cardBg = AppleColors.secondaryGroupedBackground(isDark)
+
     Dialog(onDismissRequest = { if (!isRestoring && !isPruning) onDismiss() }) {
-        Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = sheetBg,
+            shadowElevation = 16.dp,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, AppleColors.separator(isDark)),
             modifier = Modifier
                 .widthIn(min = 360.dp, max = 500.dp)
                 .fillMaxHeight(0.76f)
@@ -123,7 +131,7 @@ fun BackupTimelineDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(14.dp)
+                    .padding(16.dp)
             ) {
                 // Header
                 Row(
@@ -249,18 +257,10 @@ fun BackupTimelineDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                         }
 
-                        IconButton(
+                        AppleCloseButton(
                             onClick = onDismiss,
-                            enabled = !isRestoring && !isPruning,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                            enabled = !isRestoring && !isPruning
+                        )
                     }
                 }
 
@@ -513,10 +513,11 @@ fun BackupTimelineDialog(
                 Button(
                     onClick = onDismiss,
                     enabled = !isRestoring,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
                 ) {
-                    Text("Close")
+                    Text("Done", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -645,13 +646,13 @@ private fun TimelineCard(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
+        shape = RoundedCornerShape(13.dp),
+        color = AppleColors.secondaryGroupedBackground(isDark),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
     ) {
         Row(

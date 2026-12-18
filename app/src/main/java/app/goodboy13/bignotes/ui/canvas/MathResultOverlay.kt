@@ -88,17 +88,15 @@ fun MathResultOverlay(
     AnimatedVisibility(
         visible = isVisible,
         enter = fadeIn(BigNotesMotion.enterTween(170, reducedMotion)) +
-            scaleIn(initialScale = 0.92f, animationSpec = BigNotesMotion.enterTween(190, reducedMotion)),
+            scaleIn(initialScale = 0.92f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
         exit = fadeOut(BigNotesMotion.exitTween(130, reducedMotion)) +
             scaleOut(targetScale = 0.95f, animationSpec = BigNotesMotion.exitTween(130, reducedMotion)),
         modifier = modifier.offset(x = clampedXDp, y = clampedYDp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceColorAtElevation(6.dp),
-            tonalElevation = 8.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
+            shape = RoundedCornerShape(18.dp),
+            elevation = 10.dp,
+            alpha = 0.95f,
             modifier = Modifier
                 .width(cardWidthDp)
                 .height(cardHeightDp)

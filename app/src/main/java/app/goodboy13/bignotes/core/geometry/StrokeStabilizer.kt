@@ -51,6 +51,12 @@ class StrokeStabilizer(
     private var lastOrientation = 0f
     private var lastSpeed = 0f
 
+    private val nativeFState = FloatArray(17)
+    private val nativeLState = LongArray(1)
+    private val nativeOutPt = FloatArray(7)
+    private val nativeFinishPts = FloatArray(28)
+    private val nativeFinishNanos = LongArray(4)
+
     /**
      * Initializes the stabilizer with the initial touchdown coordinate.
      */
@@ -63,6 +69,26 @@ class StrokeStabilizer(
         orientation: Float = 0f,
         speed: Float = 0f
     ): StrokePoint {
+        if (NativeStrokeTessellator.isAvailable &&
+            NativeStrokeTessellator.nativeStabilizerStart(
+                nativeFState, nativeLState, x, y, pressure, timeNanos, tilt, orientation, speed, nativeOutPt
+            )
+        ) {
+            hasStarted = true
+            lastTilt = nativeOutPt[3]
+            lastOrientation = nativeOutPt[4]
+            lastSpeed = nativeOutPt[5]
+            return StrokePoint(
+                x = nativeOutPt[0],
+                y = nativeOutPt[1],
+                pressure = nativeOutPt[2],
+                timeMillis = timeNanos / 1_000_000L,
+                timeNanos = timeNanos,
+                tilt = nativeOutPt[3],
+                orientation = nativeOutPt[4],
+                speed = nativeOutPt[5]
+            )
+        }
         hasStarted = true
         lastRawX = x
         lastRawY = y
@@ -111,6 +137,37 @@ class StrokeStabilizer(
         rawOrientation: Float = 0f,
         rawSpeed: Float = 0f
     ): StrokePoint {
+        if (NativeStrokeTessellator.isAvailable &&
+            NativeStrokeTessellator.nativeStabilizerUpdate(
+                nativeFState,
+                nativeLState,
+                config.enabled,
+                config.level,
+                rawX,
+                rawY,
+                rawPressure,
+                timeNanos,
+                rawTilt,
+                rawOrientation,
+                rawSpeed,
+                nativeOutPt
+            )
+        ) {
+            hasStarted = true
+            lastTilt = nativeOutPt[3]
+            lastOrientation = nativeOutPt[4]
+            lastSpeed = nativeOutPt[5]
+            return StrokePoint(
+                x = nativeOutPt[0],
+                y = nativeOutPt[1],
+                pressure = nativeOutPt[2],
+                timeMillis = timeNanos / 1_000_000L,
+                timeNanos = timeNanos,
+                tilt = nativeOutPt[3],
+                orientation = nativeOutPt[4],
+                speed = nativeOutPt[5]
+            )
+        }
         if (!hasStarted) {
             return start(rawX, rawY, rawPressure, timeNanos, rawTilt, rawOrientation, rawSpeed)
         }
@@ -221,6 +278,45 @@ class StrokeStabilizer(
             return listOf(StrokePoint(rawX, rawY, rawPressure, timeNanos / 1_000_000L, timeNanos, rawTilt, rawOrientation, rawSpeed))
         }
 
+        if (NativeStrokeTessellator.isAvailable) {
+            val count = NativeStrokeTessellator.nativeStabilizerFinish(
+                nativeFState,
+                nativeLState,
+                config.enabled,
+                config.level,
+                rawX,
+                rawY,
+                rawPressure,
+                timeNanos,
+                rawTilt,
+                rawOrientation,
+                rawSpeed,
+                nativeFinishPts,
+                nativeFinishNanos
+            )
+            if (count > 0) {
+                val out = ArrayList<StrokePoint>(count)
+                for (i in 0 until count) {
+                    val b = i * 7
+                    val tn = nativeFinishNanos[i]
+                    out.add(
+                        StrokePoint(
+                            x = nativeFinishPts[b],
+                            y = nativeFinishPts[b + 1],
+                            pressure = nativeFinishPts[b + 2],
+                            timeMillis = tn / 1_000_000L,
+                            timeNanos = tn,
+                            tilt = nativeFinishPts[b + 3],
+                            orientation = nativeFinishPts[b + 4],
+                            speed = nativeFinishPts[b + 5]
+                        )
+                    )
+                }
+                reset()
+                return out
+            }
+        }
+
         val level = config.level.coerceIn(0.0f, 1.0f)
         if (!config.enabled || level <= 0.001f) {
             reset()
@@ -284,6 +380,9 @@ class StrokeStabilizer(
      */
     fun reset() {
         hasStarted = false
+        nativeFState.fill(0f)
+        nativeFState[11] = 0.5f
+        nativeLState[0] = 0L
         lastRawX = 0f
         lastRawY = 0f
         lastRawPressure = 0f

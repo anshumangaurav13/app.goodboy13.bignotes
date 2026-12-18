@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -281,27 +282,29 @@ fun BigNotesCanvasView(
         )
 
         // 1. Eraser Cursor Reticle Overlay (isolated recomposition scope)
-        EraserReticleOverlay(overlayState = overlayState)
+        if (isCanvasEnabled) {
+            EraserReticleOverlay(overlayState = overlayState)
 
-        // 1b. Live Hover Tool Logo Cursor Overlay (isolated recomposition scope)
-        HoverReticleOverlay(
-            overlayState = overlayState,
-            hoverCursorEnabled = hoverCursorEnabled,
-            hoverCursorOrientation = hoverCursorOrientation
-        )
+            // 1b. Live Hover Tool Logo Cursor Overlay (isolated recomposition scope)
+            HoverReticleOverlay(
+                overlayState = overlayState,
+                hoverCursorEnabled = hoverCursorEnabled,
+                hoverCursorOrientation = hoverCursorOrientation
+            )
 
-        // 1c. Live Eyedropper Loupe & Swatch Ring Overlay (isolated recomposition scope)
-        ColorPickerReticleOverlay(overlayState = overlayState)
+            // 1c. Live Eyedropper Loupe & Swatch Ring Overlay (isolated recomposition scope)
+            ColorPickerReticleOverlay(overlayState = overlayState)
 
-        // 2. Active Lasso Trail Overlay (isolated recomposition scope)
-        LassoTrailOverlay(overlayState = overlayState, canvasView = canvasViewRef)
+            // 2. Active Lasso Trail Overlay (isolated recomposition scope)
+            LassoTrailOverlay(overlayState = overlayState, canvasView = canvasViewRef)
+        }
 
         val reducedMotion = rememberReducedMotion()
 
         // 3. Lasso Selection Marquee & Floating Action Pill (isolated recomposition scope)
         SelectionMarqueeOverlay(
-            selectedStrokes = selectedStrokes,
-            selectionBounds = selectionBounds,
+            selectedStrokes = if (isCanvasEnabled) selectedStrokes else emptyList(),
+            selectionBounds = if (isCanvasEnabled) selectionBounds else null,
             selectionDragDx = selectionDragDx,
             selectionDragDy = selectionDragDy,
             view = canvasViewRef,
@@ -313,7 +316,7 @@ fun BigNotesCanvasView(
 
         // 3.4. Math Result Overlay
         MathResultOverlay(
-            overlayState = mathOverlayState,
+            overlayState = if (isCanvasEnabled) mathOverlayState else null,
             canvasView = canvasViewRef,
             viewportTickProvider = { overlayState.viewportTick },
             onInsertAnswer = { onInsertMathAnswer?.invoke() },
@@ -323,7 +326,7 @@ fun BigNotesCanvasView(
 
         // 3.5. Image Manipulation and Cropping Overlay
         ImageManipulationOverlay(
-            selectedImage = effectiveSelectedImage,
+            selectedImage = if (isCanvasEnabled) effectiveSelectedImage else null,
             canvasView = canvasViewRef,
             viewportTickProvider = { overlayState.viewportTick },
             onUpdateImageLive = { updated ->
@@ -378,7 +381,7 @@ fun BigNotesCanvasView(
         AnimatedVisibility(
             visible = !isCanvasEnabled,
             enter = fadeIn(BigNotesMotion.enterTween(200, reducedMotion)) +
-                scaleIn(initialScale = 0.94f, animationSpec = BigNotesMotion.enterTween(220, reducedMotion)),
+                scaleIn(initialScale = 0.94f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
             exit = fadeOut(BigNotesMotion.exitTween(140, reducedMotion))
         ) {
             val contentPaddingStart = with(LocalDensity.current) { viewOffsetX.toDp() }
@@ -387,22 +390,24 @@ fun BigNotesCanvasView(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                     .padding(start = contentPaddingStart, top = contentPaddingTop),
                 contentAlignment = Alignment.Center
             ) {
-                Card(
+                app.goodboy13.bignotes.ui.components.AppleGlassSurface(
                     modifier = Modifier
                         .padding(24.dp)
-                        .widthIn(max = 380.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                        .widthIn(max = 360.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    elevation = 10.dp,
+                    alpha = 0.94f
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.padding(26.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -410,67 +415,67 @@ fun BigNotesCanvasView(
                             Icon(
                                 imageVector = Icons.Default.FolderOff,
                                 contentDescription = null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                modifier = Modifier.size(52.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "No Folders Created",
+                                text = "No Folders",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Create a folder first to organize and start taking notes.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(20.dp))
+                            Spacer(modifier = Modifier.height(18.dp))
                             Button(
                                 onClick = onAddFolder,
-                                shape = RoundedCornerShape(12.dp)
+                                shape = CircleShape
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CreateNewFolder,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("New Folder")
+                                Text("New Folder", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
                             }
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.NoteAdd,
                                 contentDescription = null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                modifier = Modifier.size(52.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = "No Active Note",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Create a new note to start writing and drawing.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(20.dp))
+                            Spacer(modifier = Modifier.height(18.dp))
                             Button(
                                 onClick = onAddNote,
-                                shape = RoundedCornerShape(12.dp)
+                                shape = CircleShape
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.NoteAdd,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Tap to create a new note")
+                                Text("New Note", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
                             }
                         }
                     }
@@ -927,6 +932,7 @@ private fun LassoTrailOverlay(
     if (lassoPoints.size < 2 || canvasView == null) return
     @Suppress("UNUSED_VARIABLE")
     val tick = overlayState.viewportTick
+    val lassoColor = MaterialTheme.colorScheme.primary
     Canvas(modifier = Modifier.fillMaxSize()) {
         val path = Path()
         var first = true
@@ -941,7 +947,7 @@ private fun LassoTrailOverlay(
         }
         drawPath(
             path = path,
-            color = Color(0xFF1E88E5),
+            color = lassoColor,
             style = DrawStroke(
                 width = 2.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
@@ -979,14 +985,15 @@ private fun SelectionMarqueeOverlay(
         val boxWidth = right - left
         val boxHeight = bottom - top
 
+        val selectionColor = MaterialTheme.colorScheme.primary
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
-                color = Color(0xFF1E88E5).copy(alpha = 0.07f),
+                color = selectionColor.copy(alpha = 0.07f),
                 topLeft = Offset(left, top),
                 size = Size(boxWidth, boxHeight)
             )
             drawRect(
-                color = Color(0xFF1E88E5),
+                color = selectionColor,
                 topLeft = Offset(left, top),
                 size = Size(boxWidth, boxHeight),
                 style = DrawStroke(
@@ -1004,7 +1011,7 @@ private fun SelectionMarqueeOverlay(
             for (corner in corners) {
                 drawCircle(color = Color.White, radius = handleRadius, center = corner)
                 drawCircle(
-                    color = Color(0xFF1E88E5),
+                    color = selectionColor,
                     radius = handleRadius,
                     center = corner,
                     style = DrawStroke(width = 1.5.dp.toPx())
@@ -1035,23 +1042,23 @@ private fun SelectionMarqueeOverlay(
     AnimatedVisibility(
         visible = isLassoVisible,
         enter = fadeIn(BigNotesMotion.enterTween(160, reducedMotion)) +
-            scaleIn(initialScale = 0.90f, animationSpec = BigNotesMotion.enterTween(180, reducedMotion)),
+            scaleIn(initialScale = 0.90f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
         exit = fadeOut(BigNotesMotion.exitTween(120, reducedMotion)) +
             scaleOut(targetScale = 0.94f, animationSpec = BigNotesMotion.exitTween(120, reducedMotion)),
         modifier = Modifier.offset(x = lastPillOffset.first, y = lastPillOffset.second)
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp),
-            tonalElevation = 6.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
+            shape = CircleShape,
+            elevation = 8.dp,
+            alpha = 0.93f,
             modifier = Modifier.height(36.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.padding(horizontal = 6.dp)
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 8.dp)
             ) {
                 IconButton(
                     onClick = { onCopySelectedStrokesAsText?.invoke(selectedStrokes) },
