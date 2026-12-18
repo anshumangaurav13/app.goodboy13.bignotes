@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.goodboy13.bignotes.core.storage.BackupManager
 import app.goodboy13.bignotes.core.storage.SnapshotManifest
 import app.goodboy13.bignotes.core.storage.SnapshotNoteEntry
@@ -137,16 +138,21 @@ fun BackupTimelineDialog(
     val sheetBg = AppleColors.groupedBackground(isDark)
     val cardBg = AppleColors.secondaryGroupedBackground(isDark)
 
-    Dialog(onDismissRequest = { if (!isRestoring && !isPruning) onDismiss() }) {
+    Dialog(
+        onDismissRequest = { if (!isRestoring && !isPruning) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = sheetBg,
             shadowElevation = 16.dp,
             border = androidx.compose.foundation.BorderStroke(0.75.dp, AppleColors.separator(isDark)),
             modifier = Modifier
-                .widthIn(min = 360.dp, max = 500.dp)
-                .fillMaxHeight(0.76f)
-                .padding(6.dp)
+                .fillMaxWidth()
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 500.dp)
+                .fillMaxHeight(0.78f)
         ) {
             Column(
                 modifier = Modifier

@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +52,8 @@ fun FloatingNoteHeader(
     onRenameCurrentNote: ((String) -> Unit)? = null,
     sidebarOffsetDp: Dp = 0.dp,
     statusBarHeightDp: Dp = 0.dp,
+    maxWidthDp: Dp = Dp.Unspecified,
+    onBoundsMeasured: ((rightPx: Float, bottomPx: Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var isEditingTitle by remember { mutableStateOf(false) }
@@ -60,6 +64,12 @@ fun FloatingNoteHeader(
     val sidebarInteraction = remember { MutableInteractionSource() }
     val isSidebarPressed by sidebarInteraction.collectIsPressedAsState()
 
+    val widthConstraintModifier = if (maxWidthDp != Dp.Unspecified) {
+        Modifier.widthIn(max = maxWidthDp)
+    } else {
+        Modifier
+    }
+
     AppleGlassSurface(
         shape = CircleShape,
         elevation = 6.dp,
@@ -67,8 +77,14 @@ fun FloatingNoteHeader(
         modifier = modifier
             .padding(
                 start = sidebarOffsetDp + 12.dp,
-                top = statusBarHeightDp + 10.dp
+                top = statusBarHeightDp + 10.dp,
+                end = 12.dp
             )
+            .then(widthConstraintModifier)
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                onBoundsMeasured?.invoke(bounds.right, bounds.bottom)
+            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -135,7 +151,10 @@ fun FloatingNoteHeader(
                             fontWeight = FontWeight.Normal,
                             fontSize = 13.5.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp)
                     )
                     InPlaceRenameField(
                         initialText = noteTitle,
@@ -144,7 +163,7 @@ fun FloatingNoteHeader(
                             isEditingTitle = false
                         },
                         onCancel = { isEditingTitle = false },
-                        modifier = Modifier.widthIn(min = 90.dp, max = 200.dp),
+                        modifier = Modifier.widthIn(min = 80.dp, max = 200.dp),
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp
@@ -169,7 +188,10 @@ fun FloatingNoteHeader(
                             fontWeight = FontWeight.Normal,
                             fontSize = 13.5.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp)
                     )
                     Text(
                         text = noteTitle,

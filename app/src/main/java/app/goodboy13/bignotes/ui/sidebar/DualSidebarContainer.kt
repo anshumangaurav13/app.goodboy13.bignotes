@@ -25,6 +25,8 @@ import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import kotlin.math.roundToInt
 
 object SidebarLayoutDefaults {
+    val dividerWidth: Dp = 0.75.dp
+
     fun folderWidth(screenWidthDp: Int, isPortrait: Boolean): Dp = when {
         screenWidthDp < 600 -> 130.dp
         isPortrait -> 155.dp
@@ -38,7 +40,22 @@ object SidebarLayoutDefaults {
     }
 
     fun totalWidth(screenWidthDp: Int, isPortrait: Boolean, isFoldersVisible: Boolean = true): Dp =
-        (if (isFoldersVisible) folderWidth(screenWidthDp, isPortrait) else 0.dp) + noteWidth(screenWidthDp, isPortrait)
+        (if (isFoldersVisible) folderWidth(screenWidthDp, isPortrait) + dividerWidth else 0.dp) +
+            noteWidth(screenWidthDp, isPortrait)
+
+    /**
+     * When the remaining canvas width beside an open sidebar is narrower than comfortable chrome width
+     * (e.g. phones < 600dp), treat the sidebar as a modal overlay so top header/toolbar are not pushed off-screen.
+     */
+    fun shouldPushCanvasChrome(
+        screenWidthDp: Int,
+        isPortrait: Boolean,
+        isFoldersVisible: Boolean = true,
+        minChromeWidthDp: Int = 340
+    ): Boolean {
+        val remaining = screenWidthDp.dp - totalWidth(screenWidthDp, isPortrait, isFoldersVisible)
+        return remaining >= minChromeWidthDp.dp
+    }
 }
 
 @Composable

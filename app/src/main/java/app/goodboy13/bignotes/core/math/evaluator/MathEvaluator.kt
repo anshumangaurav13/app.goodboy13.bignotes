@@ -71,8 +71,24 @@ object MathEvaluator {
                 }
                 c.isDigit() || c == '.' -> {
                     val start = i
-                    while (i < expr.length && (expr[i].isDigit() || expr[i] == '.')) {
+                    var hasDigit = false
+                    var hasDot = false
+                    while (i < expr.length && (expr[i].isDigit() || (expr[i] == '.' && !hasDot))) {
+                        if (expr[i].isDigit()) hasDigit = true else hasDot = true
                         i++
+                    }
+                    // Consume optional scientific notation exponent (e.g. 1e5, 1.5E-3)
+                    if (hasDigit && i < expr.length && (expr[i] == 'e' || expr[i] == 'E')) {
+                        var expIdx = i + 1
+                        if (expIdx < expr.length && (expr[expIdx] == '+' || expr[expIdx] == '-')) {
+                            expIdx++
+                        }
+                        if (expIdx < expr.length && expr[expIdx].isDigit()) {
+                            while (expIdx < expr.length && expr[expIdx].isDigit()) {
+                                expIdx++
+                            }
+                            i = expIdx
+                        }
                     }
                     val numStr = expr.substring(start, i)
                     val num = numStr.toDoubleOrNull() ?: throw IllegalArgumentException("Invalid number: $numStr")
@@ -225,22 +241,25 @@ object MathEvaluator {
                     }
                 }
                 is Token.Operator -> {
-                    val currPrec = precedence(token)
-                    while (ops.isNotEmpty()) {
-                        val top = ops.peek()
-                        if (top is Token.Operator) {
-                            val topPrec = precedence(top)
-                            if ((!isRightAssociative(token) && currPrec <= topPrec) ||
-                                (isRightAssociative(token) && currPrec < topPrec)
-                            ) {
+                    // Prefix unary operators bind to their following operand and must never pop '^' or functions (e.g. 2^-3, sin -2).
+                    if (!token.isUnary) {
+                        val currPrec = precedence(token)
+                        while (ops.isNotEmpty()) {
+                            val top = ops.peek()
+                            if (top is Token.Operator) {
+                                val topPrec = precedence(top)
+                                if ((!isRightAssociative(token) && currPrec <= topPrec) ||
+                                    (isRightAssociative(token) && currPrec < topPrec)
+                                ) {
+                                    applyTopOp()
+                                } else {
+                                    break
+                                }
+                            } else if (top is Token.Function) {
                                 applyTopOp()
                             } else {
                                 break
                             }
-                        } else if (top is Token.Function) {
-                            applyTopOp()
-                        } else {
-                            break
                         }
                     }
                     ops.push(token)

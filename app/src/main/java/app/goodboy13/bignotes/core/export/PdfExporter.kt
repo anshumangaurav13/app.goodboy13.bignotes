@@ -82,6 +82,8 @@ object PdfExporter {
             }
         } else null
 
+        val imageBitmapCache = HashMap<String, Bitmap>()
+        var exportSucceeded = false
         try {
             for (partition in pages) {
                 val pageInfo = PdfDocument.PageInfo.Builder(widthPt, heightPt, partition.pageIndex + 1).create()
@@ -119,7 +121,16 @@ object PdfExporter {
                     )
                 } else {
                     if (images.isNotEmpty()) {
-                        drawCanvasImages(canvas, images, partition.worldTopY, marginPt, scale, context)
+                        drawCanvasImages(
+                            canvas = canvas,
+                            images = images,
+                            worldTopY = partition.worldTopY,
+                            worldBottomY = partition.worldBottomY,
+                            marginPt = marginPt,
+                            scale = scale,
+                            context = context,
+                            bitmapCache = imageBitmapCache
+                        )
                     }
 
                     when (options.renderMode) {
@@ -134,7 +145,8 @@ object PdfExporter {
                                     rasterizer.renderPagePartition(
                                         canvas, partition, pageFormat, ::resolvePdfStrokeColor,
                                         filterStroke = { !(it.isInk || it.tone.isInk) },
-                                        clearWhite = false
+                                        clearWhite = false,
+                                        marginPt = marginPt
                                     )
                                 } else {
                                     drawPencilRasterLayer(canvas, pencilStrokes, partition.worldTopY, marginPt, scale, widthPt, heightPt)
@@ -169,14 +181,22 @@ object PdfExporter {
 
                 pdfDocument.finishPage(page)
             }
-        } finally {
-            rasterizer?.close()
-        }
 
-        FileOutputStream(outputFile).use { out ->
-            pdfDocument.writeTo(out)
+            FileOutputStream(outputFile).use { out ->
+                pdfDocument.writeTo(out)
+            }
+            exportSucceeded = true
+        } finally {
+            for (bmp in imageBitmapCache.values) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            imageBitmapCache.clear()
+            rasterizer?.close()
+            pdfDocument.close()
+            if (!exportSucceeded && outputFile.exists()) {
+                outputFile.delete()
+            }
         }
-        pdfDocument.close()
 
         outputFile
     }
@@ -266,9 +286,7 @@ object PdfExporter {
         val rasterDpiScale = 2.0f // 144 DPI print raster resolution
         val bmpWidth = (widthPt * rasterDpiScale).toInt().coerceAtLeast(1)
         val bmpHeight = (heightPt * rasterDpiScale).toInt().coerceAtLeast(1)
-
-        val pencilBitmap = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
-        val bmpCanvas = Canvas(pencilBitmap)
+        val stripHeightPx = 512
 
         val pencilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -278,40 +296,51 @@ object PdfExporter {
 
         val effectiveScale = scale * rasterDpiScale
         val effMargin = marginPt * rasterDpiScale
-
         val sortedStrokes = strokes.sortedBy { if (it.isHighlighter) 0 else 1 }
-        for (stroke in sortedStrokes) {
-            val points = stroke.points
-            if (points.isEmpty()) continue
 
-            val strokeColor = resolvePdfStrokeColor(stroke)
-            val r = Color.red(strokeColor)
-            val g = Color.green(strokeColor)
-            val b = Color.blue(strokeColor)
+        var stripTopPx = 0
+        while (stripTopPx < bmpHeight) {
+            val stripH = minOf(stripHeightPx, bmpHeight - stripTopPx)
+            val stripBitmap = Bitmap.createBitmap(bmpWidth, stripH, Bitmap.Config.ARGB_8888)
+            try {
+                val bmpCanvas = Canvas(stripBitmap)
+                bmpCanvas.translate(0f, -stripTopPx.toFloat())
+                val stripMinY = stripTopPx.toFloat() - 32f
+                val stripMaxY = (stripTopPx + stripH).toFloat() + 32f
 
-            val effAlpha = if (stroke.isHighlighter) 90 else 128
-            pencilPaint.color = Color.argb(effAlpha, r, g, b)
-            val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
-            val baseWidthScaled = effBaseWidth * effectiveScale
+                for (stroke in sortedStrokes) {
+                    val points = stroke.points
+                    if (points.isEmpty()) continue
 
-            for (i in 0 until points.size - 1) {
-                val p0 = points[i]
-                val p1 = points[i + 1]
+                    val strokeColor = resolvePdfStrokeColor(stroke)
+                    val effAlpha = if (stroke.isHighlighter) 90 else 128
+                    pencilPaint.color = Color.argb(effAlpha, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor))
+                    val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
+                    val baseWidthScaled = effBaseWidth * effectiveScale
 
-                val x0 = effMargin + p0.x * effectiveScale
-                val y0 = effMargin + (p0.y - worldTopY) * effectiveScale
-                val x1 = effMargin + p1.x * effectiveScale
-                val y1 = effMargin + (p1.y - worldTopY) * effectiveScale
+                    for (i in 0 until points.size - 1) {
+                        val p0 = points[i]
+                        val p1 = points[i + 1]
+                        val y0 = effMargin + (p0.y - worldTopY) * effectiveScale
+                        val y1 = effMargin + (p1.y - worldTopY) * effectiveScale
+                        if (maxOf(y0, y1) < stripMinY || minOf(y0, y1) > stripMaxY) continue
 
-                val avgP = (p0.pressure + p1.pressure) * 0.5f
-                pencilPaint.strokeWidth = max(0.75f, baseWidthScaled * avgP)
+                        val x0 = effMargin + p0.x * effectiveScale
+                        val x1 = effMargin + p1.x * effectiveScale
+                        val avgP = (p0.pressure + p1.pressure) * 0.5f
+                        pencilPaint.strokeWidth = max(0.75f, baseWidthScaled * avgP)
+                        bmpCanvas.drawLine(x0, y0, x1, y1, pencilPaint)
+                    }
+                }
 
-                bmpCanvas.drawLine(x0, y0, x1, y1, pencilPaint)
+                val dstTopPt = stripTopPx.toFloat() / rasterDpiScale
+                val dstBottomPt = (stripTopPx + stripH).toFloat() / rasterDpiScale
+                pageCanvas.drawBitmap(stripBitmap, null, RectF(0f, dstTopPt, widthPt.toFloat(), dstBottomPt), null)
+            } finally {
+                stripBitmap.recycle()
             }
+            stripTopPx += stripH
         }
-
-        pageCanvas.drawBitmap(pencilBitmap, null, Rect(0, 0, widthPt, heightPt), null)
-        pencilBitmap.recycle()
     }
 
     private fun drawFullPageRaster(
@@ -326,10 +355,8 @@ object PdfExporter {
         val rasterScale = 4.167f // 300 DPI (300 / 72)
         val bmpWidth = (widthPt * rasterScale).toInt().coerceAtLeast(1)
         val bmpHeight = (heightPt * rasterScale).toInt().coerceAtLeast(1)
-
-        val fullBitmap = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
-        val bmpCanvas = Canvas(fullBitmap)
-        bmpCanvas.drawColor(Color.WHITE)
+        // Render in 512 px strips (~5 MB peak instead of ~43 MB full-page bitmap on Legal)
+        val stripHeightPx = 512
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -339,55 +366,98 @@ object PdfExporter {
 
         val effScale = scale * rasterScale
         val effMargin = marginPt * rasterScale
-
         val sortedStrokes = strokes.sortedBy { if (it.isHighlighter) 0 else 1 }
-        for (stroke in sortedStrokes) {
-            val points = stroke.points
-            if (points.isEmpty()) continue
 
-            val strokeColor = resolvePdfStrokeColor(stroke)
-            val isInk = stroke.isInk || stroke.tone.isInk
-            val alpha = if (stroke.isHighlighter || isInk) 255 else 128
-            strokePaint.color = Color.argb(alpha, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor))
+        var stripTopPx = 0
+        while (stripTopPx < bmpHeight) {
+            val stripH = minOf(stripHeightPx, bmpHeight - stripTopPx)
+            val stripBitmap = Bitmap.createBitmap(bmpWidth, stripH, Bitmap.Config.ARGB_8888)
+            try {
+                val bmpCanvas = Canvas(stripBitmap)
+                bmpCanvas.drawColor(Color.WHITE)
+                bmpCanvas.translate(0f, -stripTopPx.toFloat())
+                val stripMinY = stripTopPx.toFloat() - 64f
+                val stripMaxY = (stripTopPx + stripH).toFloat() + 64f
 
-            val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
-            val baseWidthScaled = effBaseWidth * effScale
+                for (stroke in sortedStrokes) {
+                    val points = stroke.points
+                    if (points.isEmpty()) continue
 
-            for (i in 0 until points.size - 1) {
-                val p0 = points[i]
-                val p1 = points[i + 1]
+                    val strokeColor = resolvePdfStrokeColor(stroke)
+                    val isInk = stroke.isInk || stroke.tone.isInk
+                    val alpha = if (stroke.isHighlighter || isInk) 255 else 128
+                    strokePaint.color = Color.argb(alpha, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor))
 
-                val x0 = effMargin + p0.x * effScale
-                val y0 = effMargin + (p0.y - worldTopY) * effScale
-                val x1 = effMargin + p1.x * effScale
-                val y1 = effMargin + (p1.y - worldTopY) * effScale
+                    val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
+                    val baseWidthScaled = effBaseWidth * effScale
 
-                val avgP = (p0.pressure + p1.pressure) * 0.5f
-                strokePaint.strokeWidth = max(1.0f, baseWidthScaled * avgP)
+                    for (i in 0 until points.size - 1) {
+                        val p0 = points[i]
+                        val p1 = points[i + 1]
+                        val y0 = effMargin + (p0.y - worldTopY) * effScale
+                        val y1 = effMargin + (p1.y - worldTopY) * effScale
+                        if (maxOf(y0, y1) < stripMinY || minOf(y0, y1) > stripMaxY) continue
 
-                bmpCanvas.drawLine(x0, y0, x1, y1, strokePaint)
+                        val x0 = effMargin + p0.x * effScale
+                        val x1 = effMargin + p1.x * effScale
+                        val avgP = (p0.pressure + p1.pressure) * 0.5f
+                        strokePaint.strokeWidth = max(1.0f, baseWidthScaled * avgP)
+                        bmpCanvas.drawLine(x0, y0, x1, y1, strokePaint)
+                    }
+                }
+
+                val dstTopPt = stripTopPx.toFloat() / rasterScale
+                val dstBottomPt = (stripTopPx + stripH).toFloat() / rasterScale
+                pageCanvas.drawBitmap(stripBitmap, null, RectF(0f, dstTopPt, widthPt.toFloat(), dstBottomPt), null)
+            } finally {
+                stripBitmap.recycle()
             }
+            stripTopPx += stripH
         }
-
-        pageCanvas.drawBitmap(fullBitmap, null, Rect(0, 0, widthPt, heightPt), null)
-        fullBitmap.recycle()
     }
 
     private fun drawCanvasImages(
         canvas: Canvas,
         images: List<app.goodboy13.bignotes.core.model.CanvasImage>,
         worldTopY: Float,
+        worldBottomY: Float,
         marginPt: Float,
         scale: Float,
-        context: Context
+        context: Context,
+        bitmapCache: MutableMap<String, Bitmap>
     ) {
         val mediaDir = File(context.filesDir, "bignotes_media")
         val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dpiScale = 300f / 72f
 
         for (img in images.sortedBy { it.zIndex }) {
-            val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, img.localFileName) ?: continue
-            if (!file.exists()) continue
-            val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+            // Rotated AABB vertical culling against current page world span
+            val hw = img.width * 0.5f
+            val hh = img.height * 0.5f
+            val rad = Math.toRadians(img.rotationDegrees.toDouble())
+            val absCos = kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+            val absSin = kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+            val rotHalfH = hw * absSin + hh * absCos
+            if (img.centerY + rotHalfH < worldTopY || img.centerY - rotHalfH > worldBottomY) {
+                continue
+            }
+
+            val cached = bitmapCache[img.localFileName]?.takeIf { !it.isRecycled }
+            val bitmap = if (cached != null) {
+                cached
+            } else {
+                val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, img.localFileName)
+                if (file == null || !file.exists()) continue
+                val targetMaxPx = maxOf(
+                    (img.width * scale * dpiScale).toInt(),
+                    (img.height * scale * dpiScale).toInt(),
+                    256
+                ).coerceAtMost(2048)
+                val decoded = app.goodboy13.bignotes.core.gl.ImageQuadRenderer.decodeDownsampledBitmap(file, targetMaxPx)
+                    ?: continue
+                bitmapCache[img.localFileName] = decoded
+                decoded
+            }
 
             val cx = marginPt + img.centerX * scale
             val cy = marginPt + (img.centerY - worldTopY) * scale
@@ -410,7 +480,6 @@ object PdfExporter {
             canvas.drawBitmap(bitmap, srcRect, dstRect, imagePaint)
 
             canvas.restore()
-            bitmap.recycle()
         }
     }
 

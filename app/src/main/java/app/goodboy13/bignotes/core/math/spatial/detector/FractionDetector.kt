@@ -23,7 +23,7 @@ object FractionDetector {
         val equalSignStrokes = findEqualSignStrokes(strokes, boundsMap)
         val candidateBars = strokes.filter { stroke ->
             stroke !in equalSignStrokes && isCandidateBar(stroke, boundsMap[stroke]!!)
-        }.sortedBy { boundsMap[it]!!.minX }
+        }.sortedByDescending { boundsMap[it]!!.width }
 
         for (bar in candidateBars) {
             val decomposition = testFractionBar(bar, strokes, boundsMap)
@@ -68,13 +68,28 @@ object FractionDetector {
 
                 val xOverlap = minOf(aB.maxX, bB.maxX) - maxOf(aB.minX, bB.minX)
                 val minW = minOf(aB.width, bB.width)
-                if (minW <= 0f) continue
+                val maxW = maxOf(aB.width, bB.width)
+                if (minW <= 0f || maxW <= 0f) continue
 
-                if (xOverlap / minW >= 0.55f) {
+                // Require similar widths and compact vertical spacing with no strokes strictly between them
+                if (minW / maxW >= 0.65f && xOverlap / minW >= 0.65f) {
                     val verticalGap = abs(aB.centerY - bB.centerY)
-                    if (verticalGap <= maxOf(24.0f, minW * 0.70f)) {
-                        equalStrokes.add(a)
-                        equalStrokes.add(b)
+                    if (verticalGap <= maxOf(18.0f, minW * 0.55f)) {
+                        val topY = minOf(aB.centerY, bB.centerY)
+                        val botY = maxOf(aB.centerY, bB.centerY)
+                        val minX = maxOf(aB.minX, bB.minX)
+                        val maxX = minOf(aB.maxX, bB.maxX)
+                        val hasMiddleStroke = strokes.any { other ->
+                            if (other.id == a.id || other.id == b.id) false
+                            else {
+                                val ob = boundsMap[other] ?: return@any false
+                                ob.centerX in minX..maxX && ob.centerY > topY + 2f && ob.centerY < botY - 2f
+                            }
+                        }
+                        if (!hasMiddleStroke) {
+                            equalStrokes.add(a)
+                            equalStrokes.add(b)
+                        }
                     }
                 }
             }
@@ -121,6 +136,10 @@ object FractionDetector {
                 if (b.maxY <= barBounds.minY + VERTICAL_TOLERANCE_PX || b.centerY < barBounds.centerY) {
                     numerator.add(s)
                 } else if (b.minY >= barBounds.maxY - VERTICAL_TOLERANCE_PX || b.centerY > barBounds.centerY) {
+                    denominator.add(s)
+                } else if (b.minY <= barBounds.minY) {
+                    numerator.add(s)
+                } else {
                     denominator.add(s)
                 }
             }

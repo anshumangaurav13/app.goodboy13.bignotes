@@ -20,32 +20,52 @@ object SpatialMathParser {
      * @param recognizeStrokes A suspending function that runs ML Kit OCR on a sub-cluster of strokes.
      * @return A synthesized linear math expression string, e.g. "(10 + 2) / 3" or "(2)^(3) + 4".
      */
+    private const val MAX_RECURSION_DEPTH = 6
+
     suspend fun parseAndRecognize(
         strokes: List<Stroke>,
         recognizeStrokes: suspend (List<Stroke>) -> String
     ): String {
+        return parseAndRecognizeInternal(strokes, recognizeStrokes, depth = 0)
+    }
+
+    private suspend fun parseAndRecognizeInternal(
+        strokes: List<Stroke>,
+        recognizeStrokes: suspend (List<Stroke>) -> String,
+        depth: Int
+    ): String {
         if (strokes.isEmpty()) return ""
 
-        // Pass 1: 2D Fraction Detection
-        val fraction = FractionDetector.detectFraction(strokes)
-        if (fraction != null) {
-            val prefixText = if (fraction.prefixStrokes.isNotEmpty()) {
-                parseLinearGroup(fraction.prefixStrokes, recognizeStrokes)
-            } else ""
+        // Pass 1: Recursive 2D Fraction Detection (supports e.g. 1/2 + 3/4 and nested fractions)
+        if (depth < MAX_RECURSION_DEPTH) {
+            val fraction = FractionDetector.detectFraction(strokes)
+            if (fraction != null) {
+                val prefixText = if (fraction.prefixStrokes.isNotEmpty()) {
+                    parseAndRecognizeInternal(fraction.prefixStrokes, recognizeStrokes, depth + 1)
+                } else ""
 
-            val numText = parseLinearGroup(fraction.numeratorStrokes, recognizeStrokes)
-            val denText = parseLinearGroup(fraction.denominatorStrokes, recognizeStrokes)
+                val numText = parseAndRecognizeInternal(fraction.numeratorStrokes, recognizeStrokes, depth + 1).trim()
+                val denText = parseAndRecognizeInternal(fraction.denominatorStrokes, recognizeStrokes, depth + 1).trim()
 
-            val suffixText = if (fraction.suffixStrokes.isNotEmpty()) {
-                parseLinearGroup(fraction.suffixStrokes, recognizeStrokes)
-            } else ""
+                val suffixText = if (fraction.suffixStrokes.isNotEmpty()) {
+                    parseAndRecognizeInternal(fraction.suffixStrokes, recognizeStrokes, depth + 1)
+                } else ""
 
-            val sb = StringBuilder()
-            if (prefixText.isNotBlank()) sb.append(prefixText.trim()).append(" ")
-            sb.append("(($numText) / ($denText))")
-            if (suffixText.isNotBlank()) sb.append(" ").append(suffixText.trim())
+                val sb = StringBuilder()
+                if (prefixText.isNotBlank()) sb.append(prefixText.trim()).append(" ")
+                if (numText.isNotBlank() && denText.isNotBlank()) {
+                    sb.append("(($numText) / ($denText))")
+                } else {
+                    if (numText.isNotBlank()) sb.append(numText)
+                    if (denText.isNotBlank()) {
+                        if (numText.isNotBlank()) sb.append(" ")
+                        sb.append(denText)
+                    }
+                }
+                if (suffixText.isNotBlank()) sb.append(" ").append(suffixText.trim())
 
-            return sb.toString().trim()
+                return sb.toString().trim()
+            }
         }
 
         // Pass 2: Exponent / Linear Detection

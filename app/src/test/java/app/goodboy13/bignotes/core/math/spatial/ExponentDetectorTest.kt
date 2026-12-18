@@ -90,4 +90,44 @@ class ExponentDetectorTest {
         val hasPower = segments.any { it is ExponentDetector.MathSegment.Power }
         assertFalse("Centered plus sign must NOT be detected as an exponent", hasPower)
     }
+
+    @Test
+    fun testMultiDigitBaseTenSquared() {
+        // '1' at X=[100..112], Y=[200..250], '0' at X=[122..146], Y=[200..250], '^2' at X=[152..170], Y=[185..215]
+        val one = makeLineStroke(100f, 200f, 112f, 250f)
+        val zero = makeLineStroke(122f, 200f, 146f, 250f)
+        val twoExp = makeLineStroke(152f, 185f, 170f, 215f)
+
+        val segments = ExponentDetector.segmentExponents(listOf(one, zero, twoExp))
+        assertEquals(1, segments.size)
+        assertTrue(segments[0] is ExponentDetector.MathSegment.Power)
+        val power = segments[0] as ExponentDetector.MathSegment.Power
+        assertEquals(2, power.baseStrokes.size)
+        assertEquals(1, power.exponentStrokes.size)
+    }
+
+    @Test
+    fun testNegativeAndDecimalExponentsStayGrouped() {
+        // Base '2': X=[100..130], Y=[200..250]
+        val base = makeLineStroke(100f, 200f, 130f, 250f)
+        // Minus '-': X=[136..152], Y=[202..204]
+        val minus = makeLineStroke(136f, 202f, 152f, 204f)
+        // Digit '3': X=[156..172], Y=[186..216]
+        val three = makeLineStroke(156f, 186f, 172f, 216f)
+
+        val negSegs = ExponentDetector.segmentExponents(listOf(base, minus, three))
+        assertEquals(1, negSegs.size)
+        val negPower = negSegs[0] as ExponentDetector.MathSegment.Power
+        assertEquals(2, negPower.exponentStrokes.size)
+
+        // Decimal exponent: '2^(1.5)'
+        val one = makeLineStroke(136f, 186f, 146f, 216f)
+        val dot = makeLineStroke(152f, 212f, 154f, 214f)
+        val five = makeLineStroke(160f, 186f, 174f, 216f)
+
+        val decSegs = ExponentDetector.segmentExponents(listOf(base, one, dot, five))
+        assertEquals(1, decSegs.size)
+        val decPower = decSegs[0] as ExponentDetector.MathSegment.Power
+        assertEquals(3, decPower.exponentStrokes.size)
+    }
 }

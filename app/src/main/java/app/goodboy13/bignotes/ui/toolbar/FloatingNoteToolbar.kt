@@ -9,11 +9,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -91,6 +94,8 @@ fun FloatingNoteToolbar(
     onDockStateChanged: (edge: DockEdge, posFraction: Float, isCollapsed: Boolean) -> Unit = { _, _, _ -> },
     sidebarOffsetPx: Float = 0f,
     statusBarHeightPx: Float = 0f,
+    headerReservedRightPx: Float = 0f,
+    headerReservedBottomPx: Float = 0f,
     inkBleedConfig: InkBleedConfig = InkBleedConfig.DEFAULT,
     onInkBleedConfigChange: ((InkBleedConfig) -> Unit)? = null,
     strokeStabilizationEnabled: Boolean = true,
@@ -150,18 +155,32 @@ fun FloatingNoteToolbar(
     var lastEraserMode by remember { mutableStateOf(ActiveTool.PRECISION_ERASER) }
 
     val snappedTargetOffset = remember(
-        dockEdge, posFraction, toolbarSizePx, screenWidthPx, screenHeightPx, sidebarOffsetPx, statusBarHeightPx
+        dockEdge, posFraction, toolbarSizePx, screenWidthPx, screenHeightPx,
+        sidebarOffsetPx, statusBarHeightPx, headerReservedRightPx, headerReservedBottomPx
     ) {
         val tw = toolbarSizePx.width.toFloat()
         val th = toolbarSizePx.height.toFloat()
         val edgePad = with(density) { 8.dp.toPx() }
+        val topBaseY = statusBarHeightPx + with(density) { 10.dp.toPx() }
 
         when (dockEdge) {
             DockEdge.TOP -> {
-                val minX = sidebarOffsetPx + edgePad
+                val baseMinX = sidebarOffsetPx + edgePad
+                val maxAvailableBesideHeader = screenWidthPx - edgePad - (maxOf(sidebarOffsetPx, headerReservedRightPx) + edgePad)
+                val fitsBesideHeader = headerReservedRightPx <= 0f || maxAvailableBesideHeader >= tw
+                val minX = if (fitsBesideHeader && headerReservedRightPx > 0f) {
+                    maxOf(baseMinX, headerReservedRightPx + edgePad)
+                } else {
+                    baseMinX
+                }
                 val maxX = maxOf(minX, screenWidthPx - tw - edgePad)
                 val clampedX = ((screenWidthPx - tw) * posFraction).coerceIn(minX, maxX)
-                Offset(clampedX, statusBarHeightPx + with(density) { 10.dp.toPx() })
+                val targetY = if (fitsBesideHeader) {
+                    topBaseY
+                } else {
+                    maxOf(topBaseY, headerReservedBottomPx + edgePad)
+                }
+                Offset(clampedX, targetY)
             }
             DockEdge.BOTTOM -> {
                 val minX = sidebarOffsetPx + edgePad
@@ -170,7 +189,7 @@ fun FloatingNoteToolbar(
                 Offset(clampedX, maxOf(edgePad, screenHeightPx - th - with(density) { 18.dp.toPx() }))
             }
             DockEdge.LEFT -> {
-                val minY = statusBarHeightPx + edgePad
+                val minY = maxOf(statusBarHeightPx, headerReservedBottomPx) + edgePad
                 val maxY = maxOf(minY, screenHeightPx - th - edgePad)
                 val clampedY = ((screenHeightPx - th) * posFraction).coerceIn(minY, maxY)
                 Offset(sidebarOffsetPx + with(density) { 10.dp.toPx() }, clampedY)
@@ -216,8 +235,8 @@ fun FloatingNoteToolbar(
         val tw = toolbarSizePx.width.toFloat()
         val th = toolbarSizePx.height.toFloat()
         liveDragOffset = Offset(
-            (liveDragOffset.x + delta.x).coerceIn(0f, screenWidthPx - tw),
-            (liveDragOffset.y + delta.y).coerceIn(0f, screenHeightPx - th)
+            (liveDragOffset.x + delta.x).coerceIn(0f, maxOf(0f, screenWidthPx - tw)),
+            (liveDragOffset.y + delta.y).coerceIn(0f, maxOf(0f, screenHeightPx - th))
         )
     }
 
@@ -371,17 +390,29 @@ fun FloatingNoteToolbar(
                     )
                 }
 
+                val maxToolbarWidthDp = with(density) {
+                    maxOf(120f, screenWidthPx - sidebarOffsetPx - 16.dp.toPx()).toDp()
+                }
+                val maxToolbarHeightDp = with(density) {
+                    maxOf(120f, screenHeightPx - statusBarHeightPx - 24.dp.toPx()).toDp()
+                }
                 if (isHorizontal) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        modifier = Modifier
+                            .widthIn(max = maxToolbarWidthDp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         innerContent()
                     }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 8.dp)
+                        modifier = Modifier
+                            .heightIn(max = maxToolbarHeightDp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 5.dp, vertical = 8.dp)
                     ) {
                         innerContent()
                     }

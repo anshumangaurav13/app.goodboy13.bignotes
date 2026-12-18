@@ -59,4 +59,25 @@ class MathNormalizerTest {
         assertEquals("8 + 2", MathNormalizer.normalize("8 † 2"))
         assertEquals("7 + 1", MathNormalizer.normalize("7 ＋ 1"))
     }
+
+    @Test
+    fun testScientificNotationPreserved() {
+        assertEquals("1e+5", MathNormalizer.normalize("1e+5"))
+        assertEquals("1.5e-3", MathNormalizer.normalize("1.5e-3"))
+        assertEquals("1e5", MathNormalizer.normalize("1e5"))
+        assertEquals("3*e + 1", MathNormalizer.normalize("3e + 1"))
+        assertEquals("2*log10(100)", MathNormalizer.normalize("2log10(100)"))
+    }
+
+    @Test
+    fun testPassOrderingCommasPercentSqrt() {
+        assertEquals("sqrt(1000)", MathNormalizer.normalize("√1,000"))
+        assertEquals("sqrt(3.5)", MathNormalizer.normalize("√3,5"))
+        assertEquals("sqrt(50/100)", MathNormalizer.normalize("√50%"))
+        assertEquals("(1000/100)", MathNormalizer.normalize("1,000%"))
+        assertEquals("(3.5/100)", MathNormalizer.normalize("3,5%"))
+        assertEquals("(50/100)*2", MathNormalizer.normalize("50%2"))
+        assertEquals("(50/100)*(2)", MathNormalizer.normalize("50%(2)"))
+        assertEquals("1000000", MathNormalizer.normalize("1,000,000"))
+    }
 }

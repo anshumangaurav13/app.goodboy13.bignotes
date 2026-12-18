@@ -46,9 +46,16 @@ class GlPageRasterizer(
 
     private var readbackBuffer: ByteBuffer? = null
 
+    private var maxTextureSize: Int = 2048
+
     init {
-        initEgl()
-        initGl()
+        try {
+            initEgl()
+            initGl()
+        } catch (t: Throwable) {
+            close()
+            throw t
+        }
     }
 
     private fun initEgl() {
@@ -118,6 +125,10 @@ class GlPageRasterizer(
         s.chromaHalo = inkBleedConfig.chromaHalo
         shader = s
 
+        val maxTex = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
+        maxTextureSize = if (maxTex[0] > 0) maxTex[0] else 2048
+
         noiseTextureId = NoiseTextureGenerator.createPaperToothTexture()
         imageQuadRenderer.initGl()
     }
@@ -144,11 +155,19 @@ class GlPageRasterizer(
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+            // drain prior errors
+        }
         GLES30.glTexImage2D(
             GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
             fboWidth, fboHeight, 0,
             GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
         )
+        val texErr = GLES30.glGetError()
+        if (texErr != GLES30.GL_NO_ERROR) {
+            cleanupFbo()
+            throw RuntimeException("GlPageRasterizer: glTexImage2D failed with error $texErr (${fboWidth}x${fboHeight})")
+        }
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
         GLES30.glFramebufferTexture2D(
@@ -158,6 +177,8 @@ class GlPageRasterizer(
 
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            cleanupFbo()
             throw RuntimeException("GlPageRasterizer: FBO incomplete status $status")
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -214,120 +235,151 @@ class GlPageRasterizer(
 
         // 300 DPI raster scale: 300 / 72 = 4.166667
         val dpiScale = 300f / 72f
-        val pagePixelWidth = (pageFormat.widthPt * dpiScale).roundToInt()
-        val numTiles = 2
+        val pagePixelWidth = (pageFormat.widthPt * dpiScale).roundToInt().coerceAtLeast(1)
+        val pagePixelHeight = (pageFormat.heightPt * dpiScale).roundToInt().coerceAtLeast(1)
+        // 2D tile grid keeps every FBO strictly <= min(GL_MAX_TEXTURE_SIZE, 1024) px (~4 MB per tile)
+        val maxTileDim = minOf(maxTextureSize, 1024).coerceAtLeast(256)
+        val numCols = (pagePixelWidth + maxTileDim - 1) / maxTileDim
+        val numRows = (pagePixelHeight + maxTileDim - 1) / maxTileDim
+        val pageWorldWidth = pageWorldRight - pageWorldLeft
+        val pageWorldHeightSpan = pageWorldBottom - pageWorldTop
 
         val targetStrokes = partition.strokes.filter(filterStroke).sortedBy { if (it.isHighlighter) 0 else if (!it.isInk && !it.tone.isInk) 1 else 2 }
 
-        for (tileIndex in 0 until numTiles) {
-            val tileTopPt = tileIndex * (pageFormat.heightPt.toFloat() / numTiles)
-            val tileBottomPt = (tileIndex + 1) * (pageFormat.heightPt.toFloat() / numTiles)
-            val tileHeightPt = tileBottomPt - tileTopPt
+        for (row in 0 until numRows) {
+            val tileTopPx = row * maxTileDim
+            val tileBottomPx = minOf(pagePixelHeight, (row + 1) * maxTileDim)
+            val tileHeightPx = tileBottomPx - tileTopPx
+            if (tileHeightPx <= 0) continue
 
-            val tileWidthPx = pagePixelWidth
-            val tileHeightPx = (tileHeightPt * dpiScale).roundToInt()
+            val tileTopFrac = tileTopPx.toFloat() / pagePixelHeight.toFloat()
+            val tileBottomFrac = tileBottomPx.toFloat() / pagePixelHeight.toFloat()
+            val tileTopPt = tileTopFrac * pageFormat.heightPt.toFloat()
+            val tileBottomPt = tileBottomFrac * pageFormat.heightPt.toFloat()
+            val tileWorldTop = pageWorldTop + tileTopFrac * pageWorldHeightSpan
+            val tileWorldBottom = pageWorldTop + tileBottomFrac * pageWorldHeightSpan
 
-            val tileWorldTop = pageWorldTop + (tileTopPt / scale)
-            val tileWorldBottom = pageWorldTop + (tileBottomPt / scale)
+            for (col in 0 until numCols) {
+                val tileLeftPx = col * maxTileDim
+                val tileRightPx = minOf(pagePixelWidth, (col + 1) * maxTileDim)
+                val tileWidthPx = tileRightPx - tileLeftPx
+                if (tileWidthPx <= 0) continue
 
-            ensureFbo(tileWidthPx, tileHeightPx)
+                val tileLeftFrac = tileLeftPx.toFloat() / pagePixelWidth.toFloat()
+                val tileRightFrac = tileRightPx.toFloat() / pagePixelWidth.toFloat()
+                val tileLeftPt = tileLeftFrac * pageFormat.widthPt.toFloat()
+                val tileRightPt = tileRightFrac * pageFormat.widthPt.toFloat()
+                val tileWorldLeft = pageWorldLeft + tileLeftFrac * pageWorldWidth
+                val tileWorldRight = pageWorldLeft + tileRightFrac * pageWorldWidth
 
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
-            GLES30.glViewport(0, 0, tileWidthPx, tileHeightPx)
+                ensureFbo(tileWidthPx, tileHeightPx)
 
-            if (clearWhite) {
-                GLES30.glClearColor(1.0f, 1.0f, 1.0f, 1.0f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            } else {
-                GLES30.glClearColor(0.0f, 0.0f, 0.0f, 0.0f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            }
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+                GLES30.glViewport(0, 0, tileWidthPx, tileHeightPx)
 
-            GLES30.glEnable(GLES30.GL_BLEND)
-            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-            GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
-
-            // Orthographic projection mapping world coordinates directly to tile pixels.
-            // By passing bottom = tileWorldTop and top = tileWorldBottom, the NDC Y coordinates
-            // are inverted so that glReadPixels row 0 corresponds directly to the top row of the Bitmap.
-            Matrix.orthoM(
-                mvpMatrix, 0,
-                pageWorldLeft, pageWorldRight,
-                tileWorldTop, tileWorldBottom,
-                -1f, 1f
-            )
-
-            if (images.isNotEmpty()) {
-                val tileImages = images.filter { img ->
-                    val hw = img.width * 0.5f
-                    val hh = img.height * 0.5f
-                    img.centerX + hw >= pageWorldLeft && img.centerX - hw <= pageWorldRight &&
-                    img.centerY + hh >= tileWorldTop && img.centerY - hh <= tileWorldBottom
-                }.sortedBy { it.zIndex }
-                if (tileImages.isNotEmpty()) {
-                    imageQuadRenderer.render(tileImages, mvpMatrix, context)
-                }
-            }
-            GLES30.glEnable(GLES30.GL_BLEND)
-            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-
-            val currentShader = shader ?: return
-            currentShader.use(mvpMatrix, noiseTextureId)
-
-            for (stroke in targetStrokes) {
-                val pts = stroke.points
-                if (pts.isEmpty()) continue
-
-                // Check rough bounding box overlap with tile
-                var strokeMinY = Float.MAX_VALUE
-                var strokeMaxY = -Float.MAX_VALUE
-                for (i in pts.indices) {
-                    val y = pts[i].y
-                    if (y < strokeMinY) strokeMinY = y
-                    if (y > strokeMaxY) strokeMaxY = y
-                }
-                val margin = stroke.baseWidth * 2.0f
-                if (strokeMaxY < tileWorldTop - margin || strokeMinY > tileWorldBottom + margin) {
-                    continue
+                if (clearWhite) {
+                    GLES30.glClearColor(1.0f, 1.0f, 1.0f, 1.0f)
+                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                } else {
+                    GLES30.glClearColor(0.0f, 0.0f, 0.0f, 0.0f)
+                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
                 }
 
-                val strokeColor = colorResolver(stroke)
-                val mesh = StrokeTessellator.tessellateToCachedMesh(
-                    points = stroke.points,
-                    tone = stroke.tone,
-                    baseWidth = stroke.baseWidth,
-                    colorRgb = (strokeColor.toLong() and 0xFFFFFFFFL),
-                    isInk = stroke.isInk || stroke.tone.isInk,
-                    isHighlighter = stroke.isHighlighter,
-                    quadMarginRatio = inkBleedConfig.quadMarginRatio
+                GLES30.glEnable(GLES30.GL_BLEND)
+                GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+
+                Matrix.orthoM(
+                    mvpMatrix, 0,
+                    tileWorldLeft, tileWorldRight,
+                    tileWorldTop, tileWorldBottom,
+                    -1f, 1f
                 )
 
-                if (mesh.vertexCount > 0) {
-                    val isFountainPen = (stroke.isInk || stroke.tone.isInk) && !stroke.isHighlighter
-                    if (isFountainPen && clearWhite) {
-                        GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-                    } else {
-                        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                if (images.isNotEmpty()) {
+                    val tileImages = images.filter { img ->
+                        val hw = img.width * 0.5f
+                        val hh = img.height * 0.5f
+                        val rad = Math.toRadians(img.rotationDegrees.toDouble())
+                        val absCos = kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+                        val absSin = kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+                        val rotHalfW = hw * absCos + hh * absSin
+                        val rotHalfH = hw * absSin + hh * absCos
+                        img.centerX + rotHalfW >= tileWorldLeft && img.centerX - rotHalfW <= tileWorldRight &&
+                            img.centerY + rotHalfH >= tileWorldTop && img.centerY - rotHalfH <= tileWorldBottom
+                    }.sortedBy { it.zIndex }
+                    if (tileImages.isNotEmpty()) {
+                        imageQuadRenderer.render(tileImages, mvpMatrix, context, allowSyncDecode = true)
                     }
-                    val buf = getDirectMeshBuffer(mesh.data.size)
-                    buf.put(mesh.data, 0, mesh.data.size)
-                    buf.position(0)
-                    currentShader.renderMesh(buf, mesh.vertexCount)
+                }
+                GLES30.glEnable(GLES30.GL_BLEND)
+                GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+
+                val currentShader = shader ?: return
+                currentShader.use(mvpMatrix, noiseTextureId)
+
+                for (stroke in targetStrokes) {
+                    val pts = stroke.points
+                    if (pts.isEmpty()) continue
+
+                    var strokeMinX = Float.MAX_VALUE
+                    var strokeMaxX = -Float.MAX_VALUE
+                    var strokeMinY = Float.MAX_VALUE
+                    var strokeMaxY = -Float.MAX_VALUE
+                    for (i in pts.indices) {
+                        val p = pts[i]
+                        if (p.x < strokeMinX) strokeMinX = p.x
+                        if (p.x > strokeMaxX) strokeMaxX = p.x
+                        if (p.y < strokeMinY) strokeMinY = p.y
+                        if (p.y > strokeMaxY) strokeMaxY = p.y
+                    }
+                    val margin = stroke.baseWidth * 2.5f + 4.0f
+                    if (strokeMaxX < tileWorldLeft - margin || strokeMinX > tileWorldRight + margin ||
+                        strokeMaxY < tileWorldTop - margin || strokeMinY > tileWorldBottom + margin
+                    ) {
+                        continue
+                    }
+
+                    val strokeColor = colorResolver(stroke)
+                    val mesh = StrokeTessellator.tessellateToCachedMesh(
+                        points = stroke.points,
+                        tone = stroke.tone,
+                        baseWidth = stroke.baseWidth,
+                        colorRgb = (strokeColor.toLong() and 0xFFFFFFFFL),
+                        isInk = stroke.isInk || stroke.tone.isInk,
+                        isHighlighter = stroke.isHighlighter,
+                        quadMarginRatio = inkBleedConfig.quadMarginRatio
+                    )
+
+                    if (mesh.vertexCount > 0) {
+                        val isFountainPen = (stroke.isInk || stroke.tone.isInk) && !stroke.isHighlighter
+                        if (isFountainPen && clearWhite) {
+                            GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                        } else {
+                            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                        }
+                        val buf = getDirectMeshBuffer(mesh.data.size)
+                        buf.put(mesh.data, 0, mesh.data.size)
+                        buf.position(0)
+                        currentShader.renderMesh(buf, mesh.vertexCount)
+                    }
+                }
+
+                // Read pixels back into Bitmap
+                val bufferBytes = tileWidthPx * tileHeightPx * 4
+                val readBuf = getReadbackBuffer(bufferBytes)
+                GLES30.glReadPixels(0, 0, tileWidthPx, tileHeightPx, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, readBuf)
+                readBuf.position(0)
+
+                val tileBitmap = Bitmap.createBitmap(tileWidthPx, tileHeightPx, Bitmap.Config.ARGB_8888)
+                try {
+                    tileBitmap.copyPixelsFromBuffer(readBuf)
+                    val dstRect = RectF(tileLeftPt, tileTopPt, tileRightPt, tileBottomPt)
+                    pageCanvas.drawBitmap(tileBitmap, null, dstRect, null)
+                } finally {
+                    tileBitmap.recycle()
                 }
             }
-
-            // Read pixels back into Bitmap
-            val bufferBytes = tileWidthPx * tileHeightPx * 4
-            val readBuf = getReadbackBuffer(bufferBytes)
-            GLES30.glReadPixels(0, 0, tileWidthPx, tileHeightPx, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, readBuf)
-            readBuf.position(0)
-
-            val tileBitmap = Bitmap.createBitmap(tileWidthPx, tileHeightPx, Bitmap.Config.ARGB_8888)
-            tileBitmap.copyPixelsFromBuffer(readBuf)
-
-            val dstRect = RectF(0f, tileTopPt, pageFormat.widthPt.toFloat(), tileBottomPt)
-            pageCanvas.drawBitmap(tileBitmap, null, dstRect, null)
-            tileBitmap.recycle()
         }
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -348,24 +400,31 @@ class GlPageRasterizer(
 
     override fun close() {
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            val canMakeCurrent = eglSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT
+            if (canMakeCurrent && EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                cleanupFbo()
+                imageQuadRenderer.cleanup()
 
-            cleanupFbo()
-            imageQuadRenderer.releaseTextures()
-
-            if (noiseTextureId != 0) {
-                GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
-                noiseTextureId = 0
-            }
-
-            shader?.let {
-                if (it.programId != 0) {
-                    GLES30.glDeleteProgram(it.programId)
+                if (noiseTextureId != 0) {
+                    GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
+                    noiseTextureId = 0
                 }
-            }
-            shader = null
 
-            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                shader?.let {
+                    it.cleanup()
+                }
+                shader = null
+
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            } else {
+                imageQuadRenderer.resetGlHandles()
+                shader = null
+                noiseTextureId = 0
+                fboId = 0
+                fboTextureId = 0
+                fboWidth = 0
+                fboHeight = 0
+            }
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroySurface(eglDisplay, eglSurface)
                 eglSurface = EGL14.EGL_NO_SURFACE

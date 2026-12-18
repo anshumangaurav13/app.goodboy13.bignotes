@@ -92,4 +92,34 @@ class MathEvaluatorTest {
         val r3 = MathEvaluator.evaluate("")
         assertTrue(r3 is MathResult.Error)
     }
+
+    @Test
+    fun testUnaryPrecedenceWithPowerAndFunctions() {
+        val r1 = MathEvaluator.evaluate("2^-3")
+        assertTrue("Expected Success for 2^-3, got $r1", r1 is MathResult.Success)
+        assertEquals(0.125, (r1 as MathResult.Success).value, 1e-9)
+
+        val r2 = MathEvaluator.evaluate("-2^2")
+        assertTrue(r2 is MathResult.Success)
+        assertEquals(-4.0, (r2 as MathResult.Success).value, 1e-9)
+
+        val r3 = MathEvaluator.evaluate("sin -2")
+        assertTrue("Expected Success for sin -2, got $r3", r3 is MathResult.Success)
+        assertEquals(kotlin.math.sin(-2.0), (r3 as MathResult.Success).value, 1e-9)
+    }
+
+    @Test
+    fun testScientificNotation() {
+        val r1 = MathEvaluator.evaluate("1e5")
+        assertTrue(r1 is MathResult.Success)
+        assertEquals(100000.0, (r1 as MathResult.Success).value, 1e-6)
+
+        val r2 = MathEvaluator.evaluate("1.5E-3 * 2")
+        assertTrue(r2 is MathResult.Success)
+        assertEquals(0.003, (r2 as MathResult.Success).value, 1e-9)
+
+        val r3 = MathEvaluator.evaluate("1e+5 + 1")
+        assertTrue(r3 is MathResult.Success)
+        assertEquals(100001.0, (r3 as MathResult.Success).value, 1e-6)
+    }
 }
