@@ -8,12 +8,23 @@ import java.io.File
 class NoteStorageManager(private val context: Context) {
     private val cachedTextBlocks = java.util.concurrent.ConcurrentHashMap<String, List<RecognizedTextBlock>>()
     private val noteLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val deletedNoteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val indexLock = Any()
     private val foldersLock = Any()
     @Volatile
     private var cachedNotesIndex: List<NoteItem>? = null
 
     private fun lockForNote(noteId: String): Any = noteLocks.computeIfAbsent(noteId) { Any() }
+
+    fun markNoteDeleted(noteId: String) {
+        if (SafeStoragePaths.isValidId(noteId)) {
+            deletedNoteIds.add(noteId)
+        }
+    }
+
+    fun isNoteDeleted(noteId: String): Boolean {
+        return SafeStoragePaths.isValidId(noteId) && deletedNoteIds.contains(noteId)
+    }
 
     private val notesDir: File
         get() = File(context.filesDir, "bignotes").apply { if (!exists()) mkdirs() }
@@ -42,6 +53,7 @@ class NoteStorageManager(private val context: Context) {
     fun writeValidatedNoteBytes(noteId: String, bytes: ByteArray) {
         val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
         synchronized(lockForNote(safeId)) {
+            deletedNoteIds.remove(safeId)
             val file = getFileForNote(safeId)
             SafeStoragePaths.atomicWriteBytes(file, bytes)
             cachedTextBlocks.remove(safeId)
@@ -137,7 +149,7 @@ class NoteStorageManager(private val context: Context) {
         scrollY: Float = 0f,
         images: List<app.goodboy13.bignotes.core.model.CanvasImage> = emptyList(),
         textBlocks: List<RecognizedTextBlock> = emptyList()
-    ): File {
+    ): File? {
         val safeId = SafeStoragePaths.requireValidId(note.id, "noteId")
         val updatedAt = if (note.updatedAt > 0L) note.updatedAt else System.currentTimeMillis()
         val createdAt = if (note.createdAt > 0L) note.createdAt else System.currentTimeMillis()
@@ -161,6 +173,9 @@ class NoteStorageManager(private val context: Context) {
         )
 
         synchronized(lockForNote(safeId)) {
+            if (deletedNoteIds.contains(safeId)) {
+                return null
+            }
             val finalBlocks = if (textBlocks.isNotEmpty()) {
                 textBlocks
             } else {
@@ -199,6 +214,41 @@ class NoteStorageManager(private val context: Context) {
         return file
     }
 
+    fun appendImageToNote(
+        note: NoteItem,
+        image: app.goodboy13.bignotes.core.model.CanvasImage,
+        fallbackStrokes: List<Stroke>,
+        fallbackImages: List<app.goodboy13.bignotes.core.model.CanvasImage>
+    ): Boolean {
+        val safeId = SafeStoragePaths.requireValidId(note.id, "noteId")
+        return synchronized(lockForNote(safeId)) {
+            if (deletedNoteIds.contains(safeId)) return@synchronized false
+            val file = getFileForNote(safeId)
+            val doc = if (file.exists()) loadNoteUnlocked(safeId) else null
+            val baseImages = doc?.images ?: fallbackImages
+            val merged = baseImages + image
+            val targetNote = if (doc != null) {
+                note.copy(
+                    folderId = doc.folderId,
+                    title = doc.title,
+                    createdAt = doc.createdAt,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } else {
+                note.copy(updatedAt = System.currentTimeMillis())
+            }
+            val strokesToSave = doc?.strokes ?: fallbackStrokes
+            saveNote(
+                targetNote,
+                strokesToSave,
+                zoom = doc?.zoom ?: 1f,
+                scrollY = doc?.scrollY ?: 0f,
+                images = merged,
+                textBlocks = doc?.textBlocks ?: emptyList()
+            ) != null
+        }
+    }
+
     /**
      * Renames a note without clobbering strokes, embedded images, viewport, or cached text blocks.
      * Safe for notes that have never been opened into memory.
@@ -206,6 +256,7 @@ class NoteStorageManager(private val context: Context) {
     fun renameNoteMetadata(noteId: String, newTitle: String, updatedAt: Long = System.currentTimeMillis()): NoteItem? {
         val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
         return synchronized(lockForNote(safeId)) {
+            if (deletedNoteIds.contains(safeId)) return@synchronized null
             val file = getFileForNote(safeId)
             if (file.exists()) {
                 val doc = loadNoteUnlocked(safeId) ?: return@synchronized null
@@ -251,6 +302,7 @@ class NoteStorageManager(private val context: Context) {
     fun updateNoteTextBlocks(noteId: String, textBlocks: List<RecognizedTextBlock>): Boolean {
         if (!SafeStoragePaths.isValidId(noteId)) return false
         return synchronized(lockForNote(noteId)) {
+            if (deletedNoteIds.contains(noteId)) return@synchronized false
             val cached = cachedTextBlocks[noteId]
             if (cached != null && cached == textBlocks) return@synchronized true
             val file = getFileForNote(noteId)
@@ -276,6 +328,7 @@ class NoteStorageManager(private val context: Context) {
     fun deleteNote(noteId: String): Boolean {
         if (!SafeStoragePaths.isValidId(noteId)) return false
         return synchronized(lockForNote(noteId)) {
+            deletedNoteIds.add(noteId)
             val file = getFileForNote(noteId)
             val deleted = !file.exists() || file.delete()
             if (deleted) {

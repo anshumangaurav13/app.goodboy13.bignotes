@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
@@ -22,6 +24,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,6 +59,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import app.goodboy13.bignotes.core.model.ActiveTool
 import app.goodboy13.bignotes.core.model.PaperColor
 import app.goodboy13.bignotes.core.model.PencilTone
@@ -515,6 +519,13 @@ fun BigNotesMainScreen(
     }
 
     val pendingSaveSnapshots = remember { java.util.concurrent.ConcurrentHashMap<String, SaveSnapshot>() }
+    val dirtyNoteIds = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
+    val restoreGeneration = remember { AtomicLong(0L) }
+    val contentEditVersion = remember { AtomicLong(0L) }
+    val autoBackupInFlight = remember { AtomicBoolean(false) }
+    val restoreInFlight = remember { AtomicBoolean(false) }
+    var canvasReloadNonce by remember { mutableIntStateOf(0) }
+    var pendingPhotoNoteId by remember { mutableStateOf<String?>(null) }
     val currentAllNotes by rememberUpdatedState(allNotes)
     val currentActiveNoteId by rememberUpdatedState(activeCanvasNote?.id)
     val currentCanvasView by rememberUpdatedState(canvasView)
@@ -555,30 +566,45 @@ fun BigNotesMainScreen(
     }
 
     val performSaveNote: suspend (String) -> Unit = { nId ->
-        val snapshot = pendingSaveSnapshots.remove(nId) ?: captureSaveSnapshot(nId)?.also {
-            pendingSaveSnapshots.remove(nId)
-        }
-        if (snapshot != null) {
-            val latestNote = currentAllNotes.find { it.id == nId }
-            val updatedNote = snapshot.note.copy(
-                title = latestNote?.title ?: snapshot.note.title,
-                folderId = latestNote?.folderId ?: snapshot.note.folderId
-            )
-            withContext(Dispatchers.Main.immediate) {
-                allNotes = currentAllNotes.map { if (it.id == nId) updatedNote else it }
+        if (!noteStorageManager.isNoteDeleted(nId)) {
+            val snapshot = pendingSaveSnapshots.remove(nId) ?: captureSaveSnapshot(nId)?.also {
+                pendingSaveSnapshots.remove(nId)
             }
-            withContext(Dispatchers.IO) {
-                noteStorageManager.saveNote(
-                    updatedNote,
-                    snapshot.strokes,
-                    snapshot.zoom,
-                    scrollY = snapshot.scrollY,
-                    images = snapshot.images
-                )
-            }
-            handwritingSearchManager.indexNoteAsync(nId, updatedNote.folderId, snapshot.strokes)
-            withContext(Dispatchers.Main.immediate) {
-                hasUnsavedChangesSinceLastSnapshot = true
+            dirtyNoteIds.remove(nId)
+            if (snapshot != null) {
+                val latestNote = currentAllNotes.find { it.id == nId }
+                if (latestNote != null && !noteStorageManager.isNoteDeleted(nId)) {
+                    val updatedNote = snapshot.note.copy(
+                        title = latestNote.title,
+                        folderId = latestNote.folderId
+                    )
+                    val savedFile = try {
+                        withContext(Dispatchers.IO) {
+                            noteStorageManager.saveNote(
+                                updatedNote,
+                                snapshot.strokes,
+                                snapshot.zoom,
+                                scrollY = snapshot.scrollY,
+                                images = snapshot.images
+                            )
+                        }
+                    } catch (e: Throwable) {
+                        if (!noteStorageManager.isNoteDeleted(nId)) {
+                            dirtyNoteIds.add(nId)
+                            pendingSaveSnapshots.putIfAbsent(nId, snapshot)
+                        }
+                        throw e
+                    }
+                    if (savedFile != null && !noteStorageManager.isNoteDeleted(nId)) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!noteStorageManager.isNoteDeleted(nId)) {
+                                allNotes = currentAllNotes.map { if (it.id == nId) updatedNote else it }
+                                hasUnsavedChangesSinceLastSnapshot = true
+                            }
+                        }
+                        handwritingSearchManager.indexNoteAsync(nId, updatedNote.folderId, snapshot.strokes)
+                    }
+                }
             }
         }
     }
@@ -593,7 +619,10 @@ fun BigNotesMainScreen(
 
     val scheduleDebouncedSave: () -> Unit = {
         val currentId = activeCanvasNote?.id
-        if (currentId != null) {
+        if (currentId != null && !noteStorageManager.isNoteDeleted(currentId)) {
+            dirtyNoteIds.add(currentId)
+            contentEditVersion.incrementAndGet()
+            hasUnsavedChangesSinceLastSnapshot = true
             captureSaveSnapshot(currentId)
             autoSaveCoordinator.markDirty(currentId)
         }
@@ -601,17 +630,29 @@ fun BigNotesMainScreen(
 
     val flushSaveNow: (String?) -> Job? = { targetId ->
         if (targetId != null) {
-            captureSaveSnapshot(targetId)
+            if (!noteStorageManager.isNoteDeleted(targetId) &&
+                (dirtyNoteIds.contains(targetId) || pendingSaveSnapshots.containsKey(targetId))
+            ) {
+                captureSaveSnapshot(targetId)
+                autoSaveCoordinator.flushNow(targetId)
+            } else {
+                autoSaveCoordinator.flushNow(null)
+            }
         } else {
-            currentActiveNoteId?.let { captureSaveSnapshot(it) }
+            val activeDirtyIds = dirtyNoteIds.filter { !noteStorageManager.isNoteDeleted(it) }
+            activeDirtyIds.forEach { captureSaveSnapshot(it) }
+            autoSaveCoordinator.flushNow(null)
         }
-        autoSaveCoordinator.flushNow(targetId)
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        val noteId = currentActiveNoteId ?: return@rememberLauncherForActivityResult
+        val noteId = pendingPhotoNoteId ?: currentActiveNoteId
+        pendingPhotoNoteId = null
+        if (noteId == null || noteStorageManager.isNoteDeleted(noteId)) {
+            return@rememberLauncherForActivityResult
+        }
         if (uri != null) {
             coroutineScope.launch(Dispatchers.IO) {
                 val mediaResult = noteStorageManager.saveImageMedia(uri)
@@ -624,7 +665,7 @@ fun BigNotesMainScreen(
                     val displayHeight = displayWidth / aspectRatio
 
                     withContext(Dispatchers.Main) {
-                        val isStillActive = currentActiveNoteId == noteId
+                        val isStillActive = currentActiveNoteId == noteId && !noteStorageManager.isNoteDeleted(noteId)
                         val view = if (isStillActive) currentCanvasView else null
                         if (isStillActive && view != null) {
                             val screenCenterX = view.width.toFloat().takeIf { it > 0f }?.times(0.5f) ?: 600f
@@ -641,10 +682,13 @@ fun BigNotesMainScreen(
 
                             view.addImage(newImage)
                             selectedCanvasImage = newImage
+                            dirtyNoteIds.add(noteId)
+                            contentEditVersion.incrementAndGet()
+                            hasUnsavedChangesSinceLastSnapshot = true
                             captureSaveSnapshot(noteId)
                             autoSaveCoordinator.markDirty(noteId)
                         } else {
-                            // User switched notes while decoding; attach image directly to originating note on IO
+                            // User switched notes while decoding; attach image atomically under per-note lock
                             val fallbackImage = CanvasImage(
                                 localFileName = fileName,
                                 centerX = 600f,
@@ -652,25 +696,27 @@ fun BigNotesMainScreen(
                                 width = displayWidth,
                                 height = displayHeight
                             )
-                            val updatedList = (noteImages[noteId] ?: emptyList()) + fallbackImage
-                            noteImages[noteId] = updatedList
                             val originatingNote = currentAllNotes.find { it.id == noteId }
-                            if (originatingNote != null) {
-                                withContext(Dispatchers.IO) {
-                                    val doc = noteStorageManager.loadNote(noteId)
-                                    val baseImages = doc?.images ?: updatedList.dropLast(1)
-                                    val merged = baseImages + fallbackImage
-                                    val strokesToSave = doc?.strokes ?: noteStrokes[noteId] ?: emptyList()
-                                    noteStorageManager.saveNote(
-                                        originatingNote,
-                                        strokesToSave,
-                                        zoom = doc?.zoom ?: 1f,
-                                        scrollY = doc?.scrollY ?: 0f,
-                                        images = merged,
-                                        textBlocks = doc?.textBlocks ?: emptyList()
+                            if (originatingNote != null && !noteStorageManager.isNoteDeleted(noteId)) {
+                                val baseImages = noteImages[noteId] ?: emptyList()
+                                val fallbackStrokes = noteStrokes[noteId] ?: emptyList()
+                                val saved = withContext(Dispatchers.IO) {
+                                    noteStorageManager.appendImageToNote(
+                                        note = originatingNote,
+                                        image = fallbackImage,
+                                        fallbackStrokes = fallbackStrokes,
+                                        fallbackImages = baseImages
                                     )
                                 }
-                                hasUnsavedChangesSinceLastSnapshot = true
+                                if (saved) {
+                                    noteImages[noteId] = baseImages + fallbackImage
+                                    contentEditVersion.incrementAndGet()
+                                    hasUnsavedChangesSinceLastSnapshot = true
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        noteStorageManager.deleteImageMedia(fileName)
+                                    }
+                                }
                             } else {
                                 withContext(Dispatchers.IO) {
                                     noteStorageManager.deleteImageMedia(fileName)
@@ -746,11 +792,15 @@ fun BigNotesMainScreen(
             val treeUri = Uri.parse(uriStr)
             isBackupInProgress = true
             val currentId = selectedNoteId
-            if (currentId != null) captureSaveSnapshot(currentId)
+            if (currentId != null && (dirtyNoteIds.contains(currentId) || pendingSaveSnapshots.containsKey(currentId))) {
+                captureSaveSnapshot(currentId)
+            }
             val foldersSnapshot = folders.toList()
             val notesSnapshot = allNotes.toList()
+            val backupStartVersion = contentEditVersion.get()
             coroutineScope.launch {
-                autoSaveCoordinator.flushAndAwait(currentId)
+                val flushTarget = currentId?.takeIf { dirtyNoteIds.contains(it) || pendingSaveSnapshots.containsKey(it) }
+                autoSaveCoordinator.flushAndAwait(flushTarget)
                 val result = withContext(Dispatchers.IO) {
                     BackupManager.createSnapshot(
                         context = context,
@@ -763,7 +813,9 @@ fun BigNotesMainScreen(
                 }
                 isBackupInProgress = false
                 if (result.success) {
-                    hasUnsavedChangesSinceLastSnapshot = false
+                    if (contentEditVersion.get() == backupStartVersion) {
+                        hasUnsavedChangesSinceLastSnapshot = false
+                    }
                     val now = System.currentTimeMillis()
                     lastBackupTimestamp = now
                     prefs.edit().putLong("last_backup_timestamp", now).apply()
@@ -777,10 +829,19 @@ fun BigNotesMainScreen(
         val uriStr = backupFolderUriString
         if (uriStr != null) {
             val treeUri = Uri.parse(uriStr)
+            restoreGeneration.incrementAndGet()
+            restoreInFlight.set(true)
             autoSaveCoordinator.cancel()
+            pendingSaveSnapshots.clear()
+            dirtyNoteIds.clear()
             isRestoreInProgress = true
             coroutineScope.launch(Dispatchers.IO) {
-                val result = BackupManager.restoreSnapshot(context, treeUri, snapshotId, noteStorageManager)
+                val result = try {
+                    BackupManager.restoreSnapshot(context, treeUri, snapshotId, noteStorageManager)
+                } catch (e: Exception) {
+                    restoreInFlight.set(false)
+                    throw e
+                }
                 val loadedStrokes = HashMap<String, List<Stroke>>()
                 val loadedImages = HashMap<String, List<CanvasImage>>()
                 if (result.success) {
@@ -793,12 +854,16 @@ fun BigNotesMainScreen(
                     }
                 }
                 withContext(Dispatchers.Main) {
+                    restoreInFlight.set(false)
                     isRestoreInProgress = false
                     showTimelineDialog = false
                     if (result.success) {
+                        restoreGeneration.incrementAndGet()
                         workspaceMutationVersion.incrementAndGet()
+                        contentEditVersion.incrementAndGet()
                         autoSaveCoordinator.cancel()
                         pendingSaveSnapshots.clear()
+                        dirtyNoteIds.clear()
                         noteStrokes.clear()
                         noteImages.clear()
                         noteStrokes.putAll(loadedStrokes)
@@ -819,7 +884,7 @@ fun BigNotesMainScreen(
                             selectedFolderId = result.restoredFolders.firstOrNull()?.id
                             selectedNoteId = null
                         }
-                        // Single loadPage will be triggered by LaunchedEffect(canvasSession, canvasView)
+                        canvasReloadNonce++
                     }
                     Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
                 }
@@ -833,6 +898,7 @@ fun BigNotesMainScreen(
             val treeUri = Uri.parse(uriStr)
             autoSaveCoordinator.cancel(noteId)
             pendingSaveSnapshots.remove(noteId)
+            dirtyNoteIds.remove(noteId)
             isRestoreInProgress = true
             coroutineScope.launch(Dispatchers.IO) {
                 val result = BackupManager.cherryPickNote(context, treeUri, snapshotId, noteId, noteStorageManager)
@@ -843,6 +909,7 @@ fun BigNotesMainScreen(
                     isRestoreInProgress = false
                     if (result.success && result.restoredNote != null) {
                         workspaceMutationVersion.incrementAndGet()
+                        contentEditVersion.incrementAndGet()
                         val restored = result.restoredNote
                         if (restoredDoc != null) {
                             noteStrokes[restored.id] = restoredDoc.strokes
@@ -862,12 +929,16 @@ fun BigNotesMainScreen(
                         }
                         val folderCounts = allNotes.groupingBy { it.folderId }.eachCount()
                         folders = folders.map { f -> f.copy(noteCount = folderCounts[f.id] ?: 0) }
+                        searchHits = searchHits.filterKeys { it != restored.id }
+                        if (activeSearchHit?.noteId == restored.id) {
+                            activeSearchHit = null
+                        }
                         activeMathOverlayState = null
                         selectedCanvasImage = null
                         canvasView?.removePageState(restored.id)
                         selectedFolderId = restored.folderId
                         selectedNoteId = restored.id
-                        // Single loadPage will be triggered by LaunchedEffect(canvasSession, canvasView)
+                        canvasReloadNonce++
                     }
                     Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
                 }
@@ -875,65 +946,87 @@ fun BigNotesMainScreen(
         }
     }
 
-    // Lifecycle observer: flush saves on pause/stop, and auto-snapshot on focus loss (ON_STOP)
+    // Lifecycle observer: flush dirty saves on pause/stop, and auto-snapshot on focus loss (ON_STOP)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val appContext = context.applicationContext
         val observer = LifecycleEventObserver { _, event ->
             var flushJob: Job? = null
             var capturedSnapshots: List<SaveSnapshot> = emptyList()
+            val stopRestoreGen = restoreGeneration.get()
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                currentSelectedNoteId?.let { captureSaveSnapshot(it) }
-                capturedSnapshots = pendingSaveSnapshots.values.toList()
-                flushJob = flushSaveNow(currentSelectedNoteId)
+                val activeId = currentSelectedNoteId
+                if (activeId != null && !noteStorageManager.isNoteDeleted(activeId) &&
+                    (dirtyNoteIds.contains(activeId) || pendingSaveSnapshots.containsKey(activeId))
+                ) {
+                    captureSaveSnapshot(activeId)
+                    capturedSnapshots = pendingSaveSnapshots.values.toList()
+                    flushJob = flushSaveNow(activeId)
+                } else {
+                    capturedSnapshots = pendingSaveSnapshots.values.toList()
+                    flushJob = flushSaveNow(null)
+                }
             }
             if (event == Lifecycle.Event.ON_STOP) {
                 if (autoBackupEnabled && backupFolderUriString != null && hasUnsavedChangesSinceLastSnapshot) {
                     val uriStr = backupFolderUriString
-                    if (uriStr != null) {
+                    if (uriStr != null && autoBackupInFlight.compareAndSet(false, true)) {
                         val treeUri = Uri.parse(uriStr)
                         val foldersSnapshot = currentFolders.toList()
                         val notesSnapshot = currentAllNotes.toList()
                         val snapshotsToFallback = capturedSnapshots
                         val activeFlushJob = flushJob
+                        val backupStartVersion = contentEditVersion.get()
                         AppBackgroundScope.io.launch {
-                            activeFlushJob?.join()
-                            // If Activity destroyed mid-flush and cancelled the UI-scoped flush, persist captured snapshots directly
-                            if (activeFlushJob != null && activeFlushJob.isCancelled) {
-                                for (snap in snapshotsToFallback) {
-                                    runCatching {
-                                        val latest = notesSnapshot.find { it.id == snap.note.id }
-                                        val updated = snap.note.copy(
-                                            title = latest?.title ?: snap.note.title,
-                                            folderId = latest?.folderId ?: snap.note.folderId
-                                        )
-                                        noteStorageManager.saveNote(
-                                            updated,
-                                            snap.strokes,
-                                            snap.zoom,
-                                            scrollY = snap.scrollY,
-                                            images = snap.images
-                                        )
+                            try {
+                                activeFlushJob?.join()
+                                // Abort fallback & backup if a restore started/completed while waiting on flush
+                                if (restoreGeneration.get() != stopRestoreGen || restoreInFlight.get()) {
+                                    return@launch
+                                }
+                                // If Activity destroyed mid-flush and cancelled the UI-scoped flush, persist captured snapshots directly
+                                if (activeFlushJob != null && activeFlushJob.isCancelled) {
+                                    for (snap in snapshotsToFallback) {
+                                        if (noteStorageManager.isNoteDeleted(snap.note.id)) continue
+                                        if (restoreGeneration.get() != stopRestoreGen || restoreInFlight.get()) return@launch
+                                        runCatching {
+                                            val latest = notesSnapshot.find { it.id == snap.note.id }
+                                            val updated = snap.note.copy(
+                                                title = latest?.title ?: snap.note.title,
+                                                folderId = latest?.folderId ?: snap.note.folderId
+                                            )
+                                            noteStorageManager.saveNote(
+                                                updated,
+                                                snap.strokes,
+                                                snap.zoom,
+                                                scrollY = snap.scrollY,
+                                                images = snap.images
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            val res = BackupManager.createSnapshot(
-                                context = appContext,
-                                treeUri = treeUri,
-                                folders = foldersSnapshot,
-                                notes = notesSnapshot,
-                                storageManager = noteStorageManager,
-                                trigger = "Auto (App Minimized)"
-                            )
-                            if (res.success) {
-                                val now = System.currentTimeMillis()
-                                prefs.edit().putLong("last_backup_timestamp", now).apply()
-                                withContext(Dispatchers.Main) {
-                                    if (isScreenAlive.get()) {
-                                        hasUnsavedChangesSinceLastSnapshot = false
-                                        lastBackupTimestamp = now
+                                val res = BackupManager.createSnapshot(
+                                    context = appContext,
+                                    treeUri = treeUri,
+                                    folders = foldersSnapshot,
+                                    notes = notesSnapshot,
+                                    storageManager = noteStorageManager,
+                                    trigger = "Auto (App Minimized)"
+                                )
+                                if (res.success) {
+                                    val now = System.currentTimeMillis()
+                                    prefs.edit().putLong("last_backup_timestamp", now).apply()
+                                    withContext(Dispatchers.Main) {
+                                        if (isScreenAlive.get()) {
+                                            if (contentEditVersion.get() == backupStartVersion) {
+                                                hasUnsavedChangesSinceLastSnapshot = false
+                                            }
+                                            lastBackupTimestamp = now
+                                        }
                                     }
                                 }
+                            } finally {
+                                autoBackupInFlight.set(false)
                             }
                         }
                     }
@@ -988,16 +1081,15 @@ fun BigNotesMainScreen(
         view.motionPredictionEnabled = motionPredictionEnabled
     }
 
-    // Load active note strokes and images asynchronously when note or canvas changes
-    LaunchedEffect(canvasSession, canvasView) {
+    // Load active note strokes and images only when active note ID, canvas view, or explicit reload nonce changes
+    LaunchedEffect(activeCanvasNote?.id, canvasView, canvasReloadNonce) {
         val view = canvasView ?: return@LaunchedEffect
-        val activeSession = canvasSession as? CanvasSessionState.ActiveNote
+        val noteId = activeCanvasNote?.id
         selectedCanvasImage = null
         activeMathOverlayState = null
-        if (activeSession == null) {
+        if (noteId == null) {
             view.loadPage("empty", emptyList(), images = emptyList())
         } else {
-            val noteId = activeSession.note.id
             val cached = noteStrokes[noteId]
             val cachedImages = noteImages[noteId]
             if (cached != null && cachedImages != null) {
@@ -1191,8 +1283,23 @@ fun BigNotesMainScreen(
                 boundView.worldPageHeight = app.goodboy13.bignotes.core.export.PdfPagePaginator.getWorldPageHeight(selectedPdfPageFormat, selectedPdfMargin.marginPt)
             },
             onStrokesChanged = { strokes ->
-                val activeId = (canvasSession as? CanvasSessionState.ActiveNote)?.note?.id ?: return@BigNotesCanvasView
+                val activeId = currentActiveNoteId ?: return@BigNotesCanvasView
+                if (noteStorageManager.isNoteDeleted(activeId)) return@BigNotesCanvasView
                 noteStrokes[activeId] = strokes
+                dirtyNoteIds.add(activeId)
+                contentEditVersion.incrementAndGet()
+                hasUnsavedChangesSinceLastSnapshot = true
+                autoSaveCoordinator.markDirty(activeId)
+            },
+            onImagesChanged = { imgs ->
+                val activeId = currentActiveNoteId ?: return@BigNotesCanvasView
+                if (noteStorageManager.isNoteDeleted(activeId)) return@BigNotesCanvasView
+                if (noteImages[activeId] == imgs) return@BigNotesCanvasView
+                noteImages[activeId] = imgs
+                dirtyNoteIds.add(activeId)
+                contentEditVersion.incrementAndGet()
+                hasUnsavedChangesSinceLastSnapshot = true
+                captureSaveSnapshot(activeId)
                 autoSaveCoordinator.markDirty(activeId)
             },
             onPenContactChanged = { down ->
@@ -1328,18 +1435,22 @@ fun BigNotesMainScreen(
             onRenameCurrentNote = if (currentNote != null) {
                 { newTitle ->
                     val targetId = currentNote.id
-                    val now = System.currentTimeMillis()
-                    val updated = currentNote.copy(title = newTitle, updatedAt = now)
-                    pendingSaveSnapshots[targetId]?.let { snap ->
-                        pendingSaveSnapshots[targetId] = snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                    if (!noteStorageManager.isNoteDeleted(targetId)) {
+                        workspaceMutationVersion.incrementAndGet()
+                        contentEditVersion.incrementAndGet()
+                        val now = System.currentTimeMillis()
+                        val updated = currentNote.copy(title = newTitle, updatedAt = now)
+                        pendingSaveSnapshots.computeIfPresent(targetId) { _, snap ->
+                            snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                        }
+                        allNotes = allNotes.map { note ->
+                            if (note.id == targetId) updated else note
+                        }
+                        AppBackgroundScope.io.launch {
+                            noteStorageManager.renameNoteMetadata(targetId, newTitle, now)
+                        }
+                        hasUnsavedChangesSinceLastSnapshot = true
                     }
-                    allNotes = allNotes.map { note ->
-                        if (note.id == targetId) updated else note
-                    }
-                    coroutineScope.launch(Dispatchers.IO) {
-                        noteStorageManager.renameNoteMetadata(targetId, newTitle, now)
-                    }
-                    hasUnsavedChangesSinceLastSnapshot = true
                 }
             } else null,
             sidebarOffsetDp = effectiveChromeSidebarOffsetDp,
@@ -1455,6 +1566,7 @@ fun BigNotesMainScreen(
             onResetZoom = if (isCanvasEnabled) { { canvasView?.resetZoom() } } else null,
             onInsertImage = if (isCanvasEnabled) {
                 {
+                    pendingPhotoNoteId = currentActiveNoteId
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
@@ -1526,7 +1638,27 @@ fun BigNotesMainScreen(
         )
 
         // Dual Sidebar Overlay (smooth animated slide on top of canvas)
+        if (!pushCanvasChrome && isSidebarVisible) {
+            BackHandler(
+                enabled = !showSettingsDialog && !showTimelineDialog && !showExportDialog
+            ) {
+                onToggleSidebar()
+            }
+        }
         if (drawerProgress > 0.001f) {
+            if (!pushCanvasChrome) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.28f * drawerProgress))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (isSidebarVisible) onToggleSidebar()
+                        }
+                )
+            }
             DualSidebarContainer(
                 isVisible = true,
                 folders = folders,
@@ -1556,11 +1688,14 @@ fun BigNotesMainScreen(
                     val notesToDelete = allNotes.filter { it.folderId == folderId }
                     val deletedIds = notesToDelete.map { it.id }.toSet()
                     notesToDelete.forEach {
+                        noteStorageManager.markNoteDeleted(it.id)
                         autoSaveCoordinator.cancel(it.id)
+                        dirtyNoteIds.remove(it.id)
                         pendingSaveSnapshots.remove(it.id)
                         noteStrokes.remove(it.id)
                         noteImages.remove(it.id)
                     }
+                    contentEditVersion.incrementAndGet()
                     if (deletedIds.isNotEmpty()) {
                         searchHits = searchHits.filterKeys { !deletedIds.contains(it) }
                         if (activeSearchHit?.noteId in deletedIds) {
@@ -1614,7 +1749,10 @@ fun BigNotesMainScreen(
                 },
                 onNoteDelete = { noteId ->
                     workspaceMutationVersion.incrementAndGet()
+                    contentEditVersion.incrementAndGet()
+                    noteStorageManager.markNoteDeleted(noteId)
                     autoSaveCoordinator.cancel(noteId)
+                    dirtyNoteIds.remove(noteId)
                     pendingSaveSnapshots.remove(noteId)
                     noteStrokes.remove(noteId)
                     noteImages.remove(noteId)
@@ -1645,18 +1783,21 @@ fun BigNotesMainScreen(
                     hasUnsavedChangesSinceLastSnapshot = true
                 },
                 onNoteRename = { noteId, newTitle ->
-                    workspaceMutationVersion.incrementAndGet()
-                    val now = System.currentTimeMillis()
-                    pendingSaveSnapshots[noteId]?.let { snap ->
-                        pendingSaveSnapshots[noteId] = snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                    if (!noteStorageManager.isNoteDeleted(noteId)) {
+                        workspaceMutationVersion.incrementAndGet()
+                        contentEditVersion.incrementAndGet()
+                        val now = System.currentTimeMillis()
+                        pendingSaveSnapshots.computeIfPresent(noteId) { _, snap ->
+                            snap.copy(note = snap.note.copy(title = newTitle, updatedAt = now))
+                        }
+                        allNotes = allNotes.map { note ->
+                            if (note.id == noteId) note.copy(title = newTitle, updatedAt = now) else note
+                        }
+                        AppBackgroundScope.io.launch {
+                            noteStorageManager.renameNoteMetadata(noteId, newTitle, now)
+                        }
+                        hasUnsavedChangesSinceLastSnapshot = true
                     }
-                    allNotes = allNotes.map { note ->
-                        if (note.id == noteId) note.copy(title = newTitle, updatedAt = now) else note
-                    }
-                    AppBackgroundScope.io.launch {
-                        noteStorageManager.renameNoteMetadata(noteId, newTitle, now)
-                    }
-                    hasUnsavedChangesSinceLastSnapshot = true
                 },
                 onNoteExportPdf = { note ->
                     exportTargetNote = note
@@ -1670,6 +1811,7 @@ fun BigNotesMainScreen(
                     isFoldersVisible = next
                     prefs.edit().putBoolean("is_folders_visible", next).apply()
                 },
+                onCloseSidebar = if (!pushCanvasChrome) onToggleSidebar else null,
                 onOpenSettings = {
                     activeSettingsCategory = null
                     showSettingsDialog = true

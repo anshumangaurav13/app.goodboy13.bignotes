@@ -121,6 +121,7 @@ object BackupManager {
     private data class CachedNoteBackup(
         val fileSize: Long,
         val lastModified: Long,
+        val contentSha256: String,
         val entry: SnapshotNoteEntry,
         val strokeChunks: List<String>,
         val mediaRefs: List<SnapshotMediaEntry>
@@ -558,7 +559,7 @@ object BackupManager {
                 val mediaSha = try {
                     mediaFile.inputStream().use { SnapshotChunkCodec.sha256Hex(it) }
                 } catch (_: Exception) {
-                    continue
+                    return null
                 }
                 val mediaBlobId = SnapshotChunkCodec.mediaBlobId(mediaSha)
                 val wroteMedia = writeObjectFileIfAbsent(
@@ -571,7 +572,7 @@ object BackupManager {
                 if (wroteMedia) writtenCount++
                 mediaRefs.add(SnapshotMediaEntry(fileName = safeName, blobId = mediaBlobId))
             } else {
-                val mediaBytes = mediaLookup(safeName) ?: continue
+                val mediaBytes = mediaLookup(safeName) ?: return null
                 val mediaSha = SnapshotChunkCodec.sha256Hex(mediaBytes)
                 val mediaBlobId = SnapshotChunkCodec.mediaBlobId(mediaSha)
                 val wroteMedia = writeObjectIfAbsent(
@@ -633,12 +634,25 @@ object BackupManager {
 
                 val fileSize = localFile.length()
                 val fileMtime = localFile.lastModified()
+                val bytes = try {
+                    localFile.readBytes()
+                } catch (e: Exception) {
+                    return BackupResult(
+                        false,
+                        message = "Failed to read note '${note.title}' for backup",
+                        error = "Read failed: ${e.message}"
+                    )
+                }
+                val contentSha256 = SnapshotChunkCodec.sha256Hex(bytes)
                 val cacheKey = "$cachePrefix|${note.id}"
                 val cached = noteBackupCache[cacheKey]
 
                 if (cached != null &&
                     cached.fileSize == fileSize &&
                     cached.lastModified == fileMtime &&
+                    cached.contentSha256 == contentSha256 &&
+                    cached.entry.title == note.title &&
+                    cached.entry.folderId == note.folderId &&
                     existingBlobs[cached.entry.recipeBlobId]?.let { it.length() > 0L } == true &&
                     cached.strokeChunks.all { existingBlobs[it]?.let { doc -> doc.length() > 0L } == true } &&
                     cached.mediaRefs.all { existingBlobs[it.blobId]?.let { doc -> doc.length() > 0L } == true }
@@ -657,7 +671,6 @@ object BackupManager {
                     continue
                 }
 
-                val bytes = localFile.readBytes()
                 val parsedDoc = try {
                     BigNoteBinaryFormat.deserialize(bytes)
                 } catch (e: Exception) {
@@ -703,6 +716,7 @@ object BackupManager {
                 noteBackupCache[cacheKey] = CachedNoteBackup(
                     fileSize = fileSize,
                     lastModified = fileMtime,
+                    contentSha256 = contentSha256,
                     entry = entry,
                     strokeChunks = chunkIds,
                     mediaRefs = mediaRefs
@@ -1028,7 +1042,19 @@ object BackupManager {
                 validatedNotes.add(validated)
             }
 
-            // 2. Pre-validate all media blobs referenced in manifest
+            // 2. Pre-validate all media blobs referenced in manifest AND verify every note's images are covered
+            val mediaByName = manifest.media.associateBy { it.fileName }
+            for (validated in validatedNotes) {
+                for (img in validated.document.images) {
+                    if (!SafeStoragePaths.isValidFileName(img.localFileName) || !mediaByName.containsKey(img.localFileName)) {
+                        return RestoreResult(
+                            false,
+                            message = "Missing backup media '${img.localFileName}' for '${validated.entry.title}'",
+                            error = "Media entry missing: ${img.localFileName}"
+                        )
+                    }
+                }
+            }
             val validatedMedia = mutableListOf<Pair<SnapshotMediaEntry, ByteArray>>()
             for (mediaEntry in manifest.media) {
                 if (!SafeStoragePaths.isValidFileName(mediaEntry.fileName) || !SafeStoragePaths.isValidFileName(mediaEntry.blobId)) {
@@ -1474,6 +1500,29 @@ object BackupManager {
         }
     }
 
+    internal fun partitionSnapshotsForPrune(
+        snapshots: List<TimelineSnapshotSummary>,
+        shouldDeletePredicate: (id: String, index: Int, timestamp: Long) -> Boolean
+    ): Pair<List<TimelineSnapshotSummary>, List<TimelineSnapshotSummary>> {
+        val toKeep = mutableListOf<TimelineSnapshotSummary>()
+        val toDelete = mutableListOf<TimelineSnapshotSummary>()
+        snapshots.forEachIndexed { index, summary ->
+            if (shouldDeletePredicate(summary.id, index, summary.timestamp)) {
+                toDelete.add(summary)
+            } else {
+                toKeep.add(summary)
+            }
+        }
+        return toKeep to toDelete
+    }
+
+    internal fun findOrphanedBlobNames(
+        objectNames: Iterable<String>,
+        activeBlobIds: Set<String>
+    ): List<String> {
+        return objectNames.filter { !activeBlobIds.contains(it) }
+    }
+
     private fun pruneSnapshotsInternalLocked(
         context: Context,
         rootDoc: DocumentFile,
@@ -1481,16 +1530,7 @@ object BackupManager {
         timelineIndex: TimelineIndex,
         shouldDeletePredicate: (id: String, index: Int, timestamp: Long) -> Boolean
     ): PruneResult {
-        val toDelete = mutableListOf<TimelineSnapshotSummary>()
-        val toKeep = mutableListOf<TimelineSnapshotSummary>()
-
-        timelineIndex.snapshots.forEachIndexed { index, summary ->
-            if (shouldDeletePredicate(summary.id, index, summary.timestamp)) {
-                toDelete.add(summary)
-            } else {
-                toKeep.add(summary)
-            }
-        }
+        val (toKeep, toDelete) = partitionSnapshotsForPrune(timelineIndex.snapshots, shouldDeletePredicate)
 
         if (toDelete.isEmpty()) {
             return PruneResult(true, deletedSnapshotsCount = 0, deletedBlobsCount = 0, message = "No snapshots matched prune criteria.")
@@ -1596,10 +1636,11 @@ object BackupManager {
             }
         }
 
+        val orphans = findOrphanedBlobNames(objectFiles.mapNotNull { it.name }, activeBlobIds).toSet()
         var deletedBlobs = 0
         for (blobDoc in objectFiles) {
             val name = blobDoc.name ?: continue
-            if (!activeBlobIds.contains(name)) {
+            if (orphans.contains(name)) {
                 if (blobDoc.delete()) {
                     deletedBlobs++
                 }

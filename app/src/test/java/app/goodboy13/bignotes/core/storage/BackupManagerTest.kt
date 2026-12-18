@@ -173,15 +173,16 @@ class BackupManagerTest {
         val index = TimelineIndex(version = 1, lastUpdated = 10000L, snapshots = summaries)
         assertEquals(10, index.snapshots.size)
 
-        // Keep latest 3
+        // Keep latest 3 via BackupManager's production prune partitioner
         val keepCount = 3
-        val pruned = index.snapshots.take(keepCount)
-        assertEquals(3, pruned.size)
-        assertEquals("snap_10", pruned[0].id)
-        assertEquals("snap_9", pruned[1].id)
-        assertEquals("snap_8", pruned[2].id)
+        val (kept, deleted) = BackupManager.partitionSnapshotsForPrune(index.snapshots) { _, idx, _ ->
+            idx >= keepCount
+        }
+        assertEquals(3, kept.size)
+        assertEquals("snap_10", kept[0].id)
+        assertEquals("snap_9", kept[1].id)
+        assertEquals("snap_8", kept[2].id)
 
-        val deleted = index.snapshots.drop(keepCount)
         assertEquals(7, deleted.size)
         assertEquals("snap_7", deleted[0].id)
         assertEquals("snap_1", deleted.last().id)
@@ -193,10 +194,11 @@ class BackupManagerTest {
             SnapshotNoteEntry("n1", "f1", "Note 1", 0L, 0L, "", "n1_abc.bignote"),
             SnapshotNoteEntry("n2", "f1", "Note 2", 0L, 0L, "", "n2_def.bignote")
         )
-        val activeBlobIds = mutableSetOf<String>()
-        for (note in activeNotes) {
-            activeBlobIds.add(note.blobId)
-            activeBlobIds.add("${note.id}.bignote")
+        val activeBlobIds = buildSet {
+            for (note in activeNotes) {
+                add(note.blobId)
+                add("${note.id}.bignote")
+            }
         }
 
         val allBlobsOnDisk = listOf(
@@ -206,9 +208,7 @@ class BackupManagerTest {
             "n4_deleted_orphan.bignote"
         )
 
-        val orphans = allBlobsOnDisk.filter { !activeBlobIds.contains(it) }
-        assertEquals(2, orphans.size)
-        assertTrue(orphans.contains("n3_old_orphan.bignote"))
-        assertTrue(orphans.contains("n4_deleted_orphan.bignote"))
+        val orphans = BackupManager.findOrphanedBlobNames(allBlobsOnDisk, activeBlobIds)
+        assertEquals(listOf("n3_old_orphan.bignote", "n4_deleted_orphan.bignote"), orphans)
     }
 }

@@ -130,6 +130,7 @@ fun BigNotesCanvasView(
     onZoomChanged: (Float) -> Unit,
     onCanvasBound: (SketchCanvasView) -> Unit,
     onStrokesChanged: ((List<Stroke>) -> Unit)? = null,
+    onImagesChanged: ((List<app.goodboy13.bignotes.core.model.CanvasImage>) -> Unit)? = null,
     onStrokeStarted: (() -> String)? = null,
     onPenContactChanged: ((Boolean) -> Unit)? = null,
     onColorPicked: ((Long) -> Unit)? = null,
@@ -156,6 +157,7 @@ fun BigNotesCanvasView(
     val effectiveSelectedImage = selectedImage ?: internalSelectedImage
     val currentSelectedImage by rememberUpdatedState(effectiveSelectedImage)
     val currentOnSelectedImageChange by rememberUpdatedState(onSelectedImageChange)
+    val currentOnImagesChanged by rememberUpdatedState(onImagesChanged)
     val currentOnUndoRedoStateChanged by rememberUpdatedState(onUndoRedoStateChanged)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val updateSelectedImage: (app.goodboy13.bignotes.core.model.CanvasImage?) -> Unit = { img ->
@@ -242,6 +244,7 @@ fun BigNotesCanvasView(
                         if (activeSel != null && imgs.none { it.id == activeSel.id }) {
                             updateSelectedImage(null)
                         }
+                        currentOnImagesChanged?.invoke(imgs)
                     }
 
                     canvasViewRef = this

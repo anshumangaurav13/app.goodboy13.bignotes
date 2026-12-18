@@ -83,6 +83,7 @@ fun NotesSidebar(
     canAddNote: Boolean = true,
     isFoldersVisible: Boolean = true,
     onToggleFoldersVisible: (() -> Unit)? = null,
+    onCloseSidebar: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     isDarkMode: Boolean = false,
     onToggleDarkMode: () -> Unit = {},
@@ -263,6 +264,23 @@ fun NotesSidebar(
                         tint = if (canAddNote) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
                         modifier = Modifier.size(17.dp)
                     )
+                }
+
+                if (onCloseSidebar != null) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCloseSidebar()
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Sidebar",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
