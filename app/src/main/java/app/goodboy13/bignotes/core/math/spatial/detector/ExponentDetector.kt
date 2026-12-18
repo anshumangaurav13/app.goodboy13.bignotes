@@ -129,12 +129,22 @@ object ExponentDetector {
         return true
     }
 
+    private fun isBaselineMinusOperator(candidate: SpatialToken, originalBase: SpatialToken): Boolean {
+        val aspect = candidate.width / maxOf(1f, candidate.height)
+        val isMinusLike = aspect >= 2.0f && candidate.height <= originalBase.height * 0.30f
+        if (!isMinusLike) return false
+        // A binary '-' sits near the vertical center of the original base, not raised into the upper superscript band
+        return candidate.centerY >= originalBase.minY + originalBase.height * 0.35f
+    }
+
     private fun isContinuationOfExponent(
         prevExp: SpatialToken,
         candidate: SpatialToken,
         originalBase: SpatialToken,
         refExpHeight: Float
     ): Boolean {
+        if (isBaselineMinusOperator(candidate, originalBase)) return false
+
         val gap = candidate.minX - prevExp.maxX
         val maxGap = maxOf(24f, maxOf(refExpHeight, originalBase.height * 0.5f) * 0.85f)
         if (gap < -10f || gap > maxGap) return false

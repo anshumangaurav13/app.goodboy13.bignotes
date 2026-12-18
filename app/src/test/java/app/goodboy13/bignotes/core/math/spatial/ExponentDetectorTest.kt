@@ -130,4 +130,24 @@ class ExponentDetectorTest {
         val decPower = decSegs[0] as ExponentDetector.MathSegment.Power
         assertEquals(3, decPower.exponentStrokes.size)
     }
+
+    @Test
+    fun testBinaryMinusAfterExponentIsNotSwallowed() {
+        // Base '2': X=[100..130], Y=[200..250]
+        val base = makeLineStroke(100f, 200f, 130f, 250f)
+        // Exponent '3': X=[135..155], Y=[185..215]
+        val expThree = makeLineStroke(135f, 185f, 155f, 215f)
+        // Baseline minus '-': X=[162..182], Y=[224..226] (height=2, aspect=10, centerY=225)
+        val minus = makeLineStroke(162f, 224f, 182f, 226f)
+        // Digit '1': X=[190..205], Y=[200..250]
+        val one = makeLineStroke(190f, 200f, 205f, 250f)
+
+        val segments = ExponentDetector.segmentExponents(listOf(base, expThree, minus, one))
+        assertEquals(2, segments.size)
+        val power = segments[0] as ExponentDetector.MathSegment.Power
+        assertEquals(listOf(base.id), power.baseStrokes.map { it.id })
+        assertEquals(listOf(expThree.id), power.exponentStrokes.map { it.id })
+        val trailing = segments[1] as ExponentDetector.MathSegment.Normal
+        assertEquals(listOf(minus.id, one.id), trailing.strokes.map { it.id })
+    }
 }

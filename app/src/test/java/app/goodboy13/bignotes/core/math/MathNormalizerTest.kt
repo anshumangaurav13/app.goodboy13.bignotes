@@ -78,6 +78,10 @@ class MathNormalizerTest {
         assertEquals("(3.5/100)", MathNormalizer.normalize("3,5%"))
         assertEquals("(50/100)*2", MathNormalizer.normalize("50%2"))
         assertEquals("(50/100)*(2)", MathNormalizer.normalize("50%(2)"))
+        assertEquals("(50/100)*pi", MathNormalizer.normalize("50%pi"))
+        assertEquals("(50/100)*sqrt(4)", MathNormalizer.normalize("50%sqrt(4)"))
+        assertEquals("(2)*pi", MathNormalizer.normalize("(2)pi"))
+        assertEquals("(2)*sin(1)", MathNormalizer.normalize("(2)sin(1)"))
         assertEquals("1000000", MathNormalizer.normalize("1,000,000"))
     }
 }

@@ -73,7 +73,7 @@ object MathNormalizer {
 
         // 7. Implicit multiplication LAST (excludes scientific notation like 1e+5, 1.5e-3, 1E5, and function name log10(...))
         text = text.replace(
-            Regex("(?<=[0-9])\\s*(?=(?:pi|e(?![+-]?[0-9])|sqrt|cbrt|sin|cos|tan|asin|acos|atan|ln|log10|log|abs|exp|floor|ceil|round)\\b)"),
+            Regex("(?<=[0-9\\)])\\s*(?=(?:pi|e(?![+-]?[0-9])|sqrt|cbrt|sin|cos|tan|asin|acos|atan|ln|log10|log|abs|exp|floor|ceil|round)\\b)"),
             "*"
         )
         text = text.replace(Regex("(?<=[0-9])(?<!log10)\\s*\\("), "*(")

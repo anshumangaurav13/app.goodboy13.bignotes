@@ -32,7 +32,7 @@ class GlPageRasterizer(
 
     private var shader: GraphiteShader? = null
     private var noiseTextureId: Int = 0
-    private val imageQuadRenderer = app.goodboy13.bignotes.core.gl.ImageQuadRenderer()
+    private var imageQuadRenderer: app.goodboy13.bignotes.core.gl.ImageQuadRenderer? = null
 
     private var fboId: Int = 0
     private var fboTextureId: Int = 0
@@ -130,7 +130,7 @@ class GlPageRasterizer(
         maxTextureSize = if (maxTex[0] > 0) maxTex[0] else 2048
 
         noiseTextureId = NoiseTextureGenerator.createPaperToothTexture()
-        imageQuadRenderer.initGl()
+        // ImageQuadRenderer is initialized lazily only when a page partition actually renders images
     }
 
     private fun ensureFbo(width: Int, height: Int) {
@@ -309,7 +309,11 @@ class GlPageRasterizer(
                             img.centerY + rotHalfH >= tileWorldTop && img.centerY - rotHalfH <= tileWorldBottom
                     }.sortedBy { it.zIndex }
                     if (tileImages.isNotEmpty()) {
-                        imageQuadRenderer.render(tileImages, mvpMatrix, context, allowSyncDecode = true)
+                        val imgRenderer = imageQuadRenderer ?: app.goodboy13.bignotes.core.gl.ImageQuadRenderer().also {
+                        it.initGl()
+                        imageQuadRenderer = it
+                    }
+                    imgRenderer.render(tileImages, mvpMatrix, context, allowSyncDecode = true)
                     }
                 }
                 GLES30.glEnable(GLES30.GL_BLEND)
@@ -403,7 +407,8 @@ class GlPageRasterizer(
             val canMakeCurrent = eglSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT
             if (canMakeCurrent && EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 cleanupFbo()
-                imageQuadRenderer.cleanup()
+                imageQuadRenderer?.cleanup()
+                imageQuadRenderer = null
 
                 if (noiseTextureId != 0) {
                     GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
@@ -417,7 +422,8 @@ class GlPageRasterizer(
 
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             } else {
-                imageQuadRenderer.resetGlHandles()
+                imageQuadRenderer?.releaseWithoutGl()
+                imageQuadRenderer = null
                 shader = null
                 noiseTextureId = 0
                 fboId = 0

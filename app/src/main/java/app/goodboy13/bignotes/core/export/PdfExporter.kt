@@ -135,30 +135,36 @@ object PdfExporter {
 
                     when (options.renderMode) {
                         PdfRenderMode.HYBRID -> {
-                            val inkStrokes = partition.strokes.filter { it.isInk || it.tone.isInk }
-                            val pencilStrokes = partition.strokes.filter { !(it.isInk || it.tone.isInk) }
+                            // Match GlPageRasterizer z-order: highlighter (bottom) -> pencil -> ink (top)
+                            val highlighterStrokes = partition.strokes.filter { it.isHighlighter }
+                            val pencilStrokes = partition.strokes.filter { !it.isHighlighter && !(it.isInk || it.tone.isInk) }
+                            val inkStrokes = partition.strokes.filter { !it.isHighlighter && (it.isInk || it.tone.isInk) }
 
-                            drawVectorStrokes(canvas, inkStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 255)
-
-                            if (pencilStrokes.isNotEmpty()) {
+                            if (highlighterStrokes.isNotEmpty() || pencilStrokes.isNotEmpty()) {
                                 if (rasterizer != null) {
                                     rasterizer.renderPagePartition(
                                         canvas, partition, pageFormat, ::resolvePdfStrokeColor,
-                                        filterStroke = { !(it.isInk || it.tone.isInk) },
+                                        filterStroke = { it.isHighlighter || !(it.isInk || it.tone.isInk) },
                                         clearWhite = false,
                                         marginPt = marginPt
                                     )
                                 } else {
-                                    drawPencilRasterLayer(canvas, pencilStrokes, partition.worldTopY, marginPt, scale, widthPt, heightPt)
+                                    drawPencilRasterLayer(canvas, highlighterStrokes + pencilStrokes, partition.worldTopY, marginPt, scale, widthPt, heightPt)
                                 }
+                            }
+
+                            if (inkStrokes.isNotEmpty()) {
+                                drawVectorStrokes(canvas, inkStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 255)
                             }
                         }
                         PdfRenderMode.VECTOR -> {
-                            val inkStrokes = partition.strokes.filter { it.isInk || it.tone.isInk }
-                            val pencilStrokes = partition.strokes.filter { !(it.isInk || it.tone.isInk) }
+                            val highlighterStrokes = partition.strokes.filter { it.isHighlighter }
+                            val pencilStrokes = partition.strokes.filter { !it.isHighlighter && !(it.isInk || it.tone.isInk) }
+                            val inkStrokes = partition.strokes.filter { !it.isHighlighter && (it.isInk || it.tone.isInk) }
 
-                            drawVectorStrokes(canvas, inkStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 255)
+                            drawVectorStrokes(canvas, highlighterStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 90)
                             drawVectorStrokes(canvas, pencilStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 130)
+                            drawVectorStrokes(canvas, inkStrokes, partition.worldTopY, marginPt, scale, vectorPaint, circlePaint, alphaOverride = 255)
                         }
                         PdfRenderMode.RASTER_300DPI -> {
                             drawFullPageRaster(canvas, partition.strokes, partition.worldTopY, marginPt, scale, widthPt, heightPt)
@@ -318,6 +324,20 @@ object PdfExporter {
                     val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
                     val baseWidthScaled = effBaseWidth * effectiveScale
 
+                    if (points.size == 1) {
+                        val p0 = points[0]
+                        val x0 = effMargin + p0.x * effectiveScale
+                        val y0 = effMargin + (p0.y - worldTopY) * effectiveScale
+                        if (y0 >= stripMinY && y0 <= stripMaxY) {
+                            val r = max(0.75f, baseWidthScaled * p0.pressure.coerceIn(0f, 1f)) * 0.5f
+                            val prevStyle = pencilPaint.style
+                            pencilPaint.style = Paint.Style.FILL
+                            bmpCanvas.drawCircle(x0, y0, r, pencilPaint)
+                            pencilPaint.style = prevStyle
+                        }
+                        continue
+                    }
+
                     for (i in 0 until points.size - 1) {
                         val p0 = points[i]
                         val p1 = points[i + 1]
@@ -390,6 +410,20 @@ object PdfExporter {
 
                     val effBaseWidth = if (stroke.isHighlighter) stroke.baseWidth * 2.5f else stroke.baseWidth
                     val baseWidthScaled = effBaseWidth * effScale
+
+                    if (points.size == 1) {
+                        val p0 = points[0]
+                        val x0 = effMargin + p0.x * effScale
+                        val y0 = effMargin + (p0.y - worldTopY) * effScale
+                        if (y0 >= stripMinY && y0 <= stripMaxY) {
+                            val r = max(1.0f, baseWidthScaled * p0.pressure.coerceIn(0f, 1f)) * 0.5f
+                            val prevStyle = strokePaint.style
+                            strokePaint.style = Paint.Style.FILL
+                            bmpCanvas.drawCircle(x0, y0, r, strokePaint)
+                            strokePaint.style = prevStyle
+                        }
+                        continue
+                    }
 
                     for (i in 0 until points.size - 1) {
                         val p0 = points[i]
