@@ -143,6 +143,23 @@ class NoteStorageManager(private val context: Context) {
         val createdAt = if (note.createdAt > 0L) note.createdAt else System.currentTimeMillis()
         val file = getFileForNote(safeId)
 
+        val count = strokes.size
+        var maxY = 0f
+        for (s in strokes) {
+            val halfBase = s.baseWidth * 0.5f
+            for (p in s.points) {
+                val ptY = p.y + halfBase * p.pressure
+                if (ptY.isFinite() && ptY > maxY) maxY = ptY
+            }
+        }
+        val preview = if (count == 0) "Empty note" else "$count stroke${if (count == 1) "" else "s"}"
+        val updatedItem = note.copy(
+            previewText = preview,
+            updatedAt = updatedAt,
+            maxY = maxY,
+            strokeCount = count
+        )
+
         synchronized(lockForNote(safeId)) {
             val finalBlocks = if (textBlocks.isNotEmpty()) {
                 textBlocks
@@ -164,32 +181,19 @@ class NoteStorageManager(private val context: Context) {
             val bytes = BigNoteBinaryFormat.serialize(doc)
             SafeStoragePaths.atomicWriteBytes(file, bytes)
             cachedTextBlocks[safeId] = finalBlocks
-        }
 
-        val count = strokes.size
-        var maxY = 0f
-        for (s in strokes) {
-            val halfBase = s.baseWidth * 0.5f
-            for (p in s.points) {
-                val ptY = p.y + halfBase * p.pressure
-                if (ptY > maxY) maxY = ptY
+            // Keep lock ordering strictly lockForNote(id) -> indexLock so saveNote and deleteNote cannot invert
+            synchronized(indexLock) {
+                val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
+                val nextIndex = if (currentIndex.any { it.id == safeId }) {
+                    currentIndex.map { if (it.id == safeId) updatedItem else it }
+                } else {
+                    currentIndex + updatedItem
+                }
+                if (!saveNotesIndexUnlocked(nextIndex)) {
+                    throw java.io.IOException("Failed to update notes_index.json for note $safeId")
+                }
             }
-        }
-        val preview = if (count == 0) "Empty note" else "$count stroke${if (count == 1) "" else "s"}"
-        val updatedItem = note.copy(
-            previewText = preview,
-            updatedAt = updatedAt,
-            maxY = maxY,
-            strokeCount = count
-        )
-        synchronized(indexLock) {
-            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
-            val nextIndex = if (currentIndex.any { it.id == safeId }) {
-                currentIndex.map { if (it.id == safeId) updatedItem else it }
-            } else {
-                currentIndex + updatedItem
-            }
-            saveNotesIndexUnlocked(nextIndex)
         }
 
         return file
@@ -201,23 +205,25 @@ class NoteStorageManager(private val context: Context) {
      */
     fun renameNoteMetadata(noteId: String, newTitle: String, updatedAt: Long = System.currentTimeMillis()): NoteItem? {
         val safeId = SafeStoragePaths.requireValidId(noteId, "noteId")
-        synchronized(lockForNote(safeId)) {
+        return synchronized(lockForNote(safeId)) {
             val file = getFileForNote(safeId)
             if (file.exists()) {
-                val doc = loadNoteUnlocked(safeId) ?: return null
+                val doc = loadNoteUnlocked(safeId) ?: return@synchronized null
                 val updatedDoc = doc.copy(title = newTitle, updatedAt = updatedAt)
                 val bytes = BigNoteBinaryFormat.serialize(updatedDoc)
                 SafeStoragePaths.atomicWriteBytes(file, bytes)
                 cachedTextBlocks[safeId] = updatedDoc.textBlocks
             }
-        }
-        return synchronized(indexLock) {
-            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
-            val existing = currentIndex.find { it.id == safeId } ?: return@synchronized null
-            val updatedItem = existing.copy(title = newTitle, updatedAt = updatedAt)
-            val nextIndex = currentIndex.map { if (it.id == safeId) updatedItem else it }
-            saveNotesIndexUnlocked(nextIndex)
-            updatedItem
+            synchronized(indexLock) {
+                val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
+                val existing = currentIndex.find { it.id == safeId } ?: return@synchronized null
+                val updatedItem = existing.copy(title = newTitle, updatedAt = updatedAt)
+                val nextIndex = currentIndex.map { if (it.id == safeId) updatedItem else it }
+                if (!saveNotesIndexUnlocked(nextIndex)) {
+                    return@synchronized null
+                }
+                updatedItem
+            }
         }
     }
 
@@ -269,20 +275,55 @@ class NoteStorageManager(private val context: Context) {
 
     fun deleteNote(noteId: String): Boolean {
         if (!SafeStoragePaths.isValidId(noteId)) return false
-        val deleted = synchronized(lockForNote(noteId)) {
+        return synchronized(lockForNote(noteId)) {
             val file = getFileForNote(noteId)
-            val result = if (file.exists()) file.delete() else true
-            cachedTextBlocks.remove(noteId)
-            result
+            val deleted = !file.exists() || file.delete()
+            if (deleted) {
+                cachedTextBlocks.remove(noteId)
+                synchronized(indexLock) {
+                    val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked()
+                    if (currentIndex != null) {
+                        val updated = currentIndex.filter { it.id != noteId }
+                        if (!saveNotesIndexUnlocked(updated)) {
+                            return@synchronized false
+                        }
+                    }
+                }
+            }
+            deleted
         }
-        synchronized(indexLock) {
-            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked()
-            if (currentIndex != null) {
-                val updated = currentIndex.filter { it.id != noteId }
-                saveNotesIndexUnlocked(updated)
+    }
+
+    /**
+     * Atomically inserts or replaces a single note entry in notes_index.json while holding indexLock
+     * across the entire read-modify-write.
+     */
+    fun upsertNoteIndexEntry(note: NoteItem, prependIfNew: Boolean = false): Boolean {
+        return synchronized(indexLock) {
+            val currentIndex = cachedNotesIndex ?: loadNotesIndexUnlocked() ?: emptyList()
+            val nextIndex = if (currentIndex.any { it.id == note.id }) {
+                currentIndex.map { if (it.id == note.id) note else it }
+            } else if (prependIfNew) {
+                listOf(note) + currentIndex
+            } else {
+                currentIndex + note
+            }
+            saveNotesIndexUnlocked(nextIndex)
+        }
+    }
+
+    /**
+     * Atomically appends [folder] to folders.json if its ID is not already present.
+     */
+    fun ensureFolderExists(folder: app.goodboy13.bignotes.ui.model.FolderItem): Boolean {
+        return synchronized(foldersLock) {
+            val existingFolders = loadFoldersUnlocked() ?: emptyList()
+            if (existingFolders.any { it.id == folder.id }) {
+                true
+            } else {
+                saveFoldersUnlocked(existingFolders + folder)
             }
         }
-        return deleted
     }
 
     fun listSavedNoteIds(): List<String> {
@@ -371,138 +412,151 @@ class NoteStorageManager(private val context: Context) {
     }
 
     fun loadAllNotesMetadataFast(): List<NoteItem> {
-        val savedIds = listSavedNoteIds().toSet()
-        if (savedIds.isEmpty()) {
-            val empty = emptyList<NoteItem>()
-            saveNotesIndex(empty)
-            return empty
-        }
+        return synchronized(indexLock) {
+            val savedIds = listSavedNoteIds().toSet()
+            if (savedIds.isEmpty()) {
+                val empty = emptyList<NoteItem>()
+                saveNotesIndexUnlocked(empty)
+                return@synchronized empty
+            }
 
-        val cached = loadNotesIndex()
-        val validCached = cached?.filter { savedIds.contains(it.id) } ?: emptyList()
-        val cachedIds = validCached.map { it.id }.toSet()
+            val cached = loadNotesIndexUnlocked()
+            val validCached = cached?.filter { savedIds.contains(it.id) } ?: emptyList()
+            val cachedIds = validCached.map { it.id }.toSet()
 
-        // If cache matches disk files exactly, return it directly without extra I/O
-        if (cached != null && cachedIds.size == savedIds.size && cached.size == validCached.size) {
-            return cached
-        }
+            // If cache matches disk files exactly, return it directly without extra I/O
+            if (cached != null && cachedIds.size == savedIds.size && cached.size == validCached.size) {
+                return@synchronized cached
+            }
 
-        // Discover missing notes from disk and reconcile
-        val missingIds = savedIds - cachedIds
-        val discoveredNotes = mutableListOf<NoteItem>()
-        for (id in missingIds) {
-            val file = getFileForNote(id)
-            if (!file.exists()) continue
-            try {
-                val bytes = file.readBytes()
-                val doc = BigNoteBinaryFormat.deserialize(bytes)
-                val count = doc.strokes.size
-                var maxY = 0f
-                for (s in doc.strokes) {
-                    val halfBase = s.baseWidth * 0.5f
-                    for (p in s.points) {
-                        val ptY = p.y + halfBase * p.pressure
-                        if (ptY > maxY) maxY = ptY
+            // Discover missing notes from disk and reconcile
+            val missingIds = savedIds - cachedIds
+            val discoveredNotes = mutableListOf<NoteItem>()
+            for (id in missingIds) {
+                val file = getFileForNote(id)
+                if (!file.exists()) continue
+                try {
+                    val bytes = file.readBytes()
+                    val doc = BigNoteBinaryFormat.deserialize(bytes)
+                    val count = doc.strokes.size
+                    var maxY = 0f
+                    for (s in doc.strokes) {
+                        val halfBase = s.baseWidth * 0.5f
+                        for (p in s.points) {
+                            val ptY = p.y + halfBase * p.pressure
+                            if (ptY.isFinite() && ptY > maxY) maxY = ptY
+                        }
                     }
-                }
-                val preview = if (count == 0) "Empty note" else "$count stroke${if (count == 1) "" else "s"}"
-                discoveredNotes.add(
-                    NoteItem(
-                        id = doc.noteId,
-                        folderId = doc.folderId,
-                        title = doc.title,
-                        previewText = preview,
-                        createdAt = doc.createdAt,
-                        updatedAt = doc.updatedAt,
-                        maxY = maxY,
-                        strokeCount = count
-                    )
-                )
-            } catch (e: Exception) {
-                val meta = readNoteMetadata(id)
-                if (meta != null) {
+                    val preview = if (count == 0) "Empty note" else "$count stroke${if (count == 1) "" else "s"}"
                     discoveredNotes.add(
                         NoteItem(
-                            id = meta.noteId,
-                            folderId = meta.folderId,
-                            title = meta.title,
-                            previewText = "Note",
-                            createdAt = meta.createdAt,
-                            updatedAt = meta.updatedAt,
-                            maxY = 0f,
-                            strokeCount = 0
+                            id = doc.noteId,
+                            folderId = doc.folderId,
+                            title = doc.title,
+                            previewText = preview,
+                            createdAt = doc.createdAt,
+                            updatedAt = doc.updatedAt,
+                            maxY = maxY,
+                            strokeCount = count
                         )
                     )
+                } catch (e: Exception) {
+                    val meta = readNoteMetadata(id)
+                    if (meta != null) {
+                        discoveredNotes.add(
+                            NoteItem(
+                                id = meta.noteId,
+                                folderId = meta.folderId,
+                                title = meta.title,
+                                previewText = "Note",
+                                createdAt = meta.createdAt,
+                                updatedAt = meta.updatedAt,
+                                maxY = 0f,
+                                strokeCount = 0
+                            )
+                        )
+                    }
                 }
             }
-        }
 
-        val reconciled = validCached + discoveredNotes
+            val reconciled = validCached + discoveredNotes
 
-        // Ensure every folder referenced by a note exists in folders.json
-        val existingFolders = loadFolders() ?: emptyList()
-        val existingFolderIds = existingFolders.map { it.id }.toSet()
-        val missingFolderIds = reconciled.map { it.folderId }.distinct().filter { !existingFolderIds.contains(it) }
-        if (missingFolderIds.isNotEmpty()) {
-            val addedFolders = missingFolderIds.map { fId ->
-                app.goodboy13.bignotes.ui.model.FolderItem(
-                    id = fId,
-                    name = if (fId == "folder_main") "Main" else "Restored Folder",
-                    noteCount = 0
-                )
+            // Ensure every folder referenced by a note exists in folders.json under foldersLock
+            // Lock order: indexLock -> foldersLock (never acquire indexLock while holding foldersLock)
+            synchronized(foldersLock) {
+                val existingFolders = loadFoldersUnlocked() ?: emptyList()
+                val existingFolderIds = existingFolders.map { it.id }.toSet()
+                val missingFolderIds = reconciled.map { it.folderId }.distinct().filter { !existingFolderIds.contains(it) }
+                if (missingFolderIds.isNotEmpty()) {
+                    val addedFolders = missingFolderIds.map { fId ->
+                        app.goodboy13.bignotes.ui.model.FolderItem(
+                            id = fId,
+                            name = if (fId == "folder_main") "Main" else "Restored Folder",
+                            noteCount = 0
+                        )
+                    }
+                    saveFoldersUnlocked(existingFolders + addedFolders)
+                }
             }
-            saveFolders(existingFolders + addedFolders)
-        }
 
-        saveNotesIndex(reconciled)
-        return reconciled
+            saveNotesIndexUnlocked(reconciled)
+            reconciled
+        }
+    }
+
+    private fun saveFoldersUnlocked(folders: List<app.goodboy13.bignotes.ui.model.FolderItem>): Boolean {
+        return try {
+            val jsonArray = org.json.JSONArray()
+            for (f in folders) {
+                val obj = org.json.JSONObject()
+                obj.put("id", f.id)
+                obj.put("name", f.name)
+                obj.put("createdAt", f.createdAt)
+                jsonArray.put(obj)
+            }
+            val foldersFile = File(context.filesDir, "folders.json")
+            SafeStoragePaths.atomicWriteText(foldersFile, jsonArray.toString())
+            true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        }
     }
 
     fun saveFolders(folders: List<app.goodboy13.bignotes.ui.model.FolderItem>): Boolean {
         return synchronized(foldersLock) {
-            try {
-                val jsonArray = org.json.JSONArray()
-                for (f in folders) {
-                    val obj = org.json.JSONObject()
-                    obj.put("id", f.id)
-                    obj.put("name", f.name)
-                    obj.put("createdAt", f.createdAt)
-                    jsonArray.put(obj)
-                }
-                val foldersFile = File(context.filesDir, "folders.json")
-                SafeStoragePaths.atomicWriteText(foldersFile, jsonArray.toString())
-                true
-            } catch (e: Exception) {
-                e.printStackTrace()
-                false
+            saveFoldersUnlocked(folders)
+        }
+    }
+
+    private fun loadFoldersUnlocked(): List<app.goodboy13.bignotes.ui.model.FolderItem>? {
+        val foldersFile = File(context.filesDir, "folders.json")
+        if (!foldersFile.exists()) return null
+        return try {
+            val text = foldersFile.readText()
+            val jsonArray = org.json.JSONArray(text)
+            val list = mutableListOf<app.goodboy13.bignotes.ui.model.FolderItem>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    app.goodboy13.bignotes.ui.model.FolderItem(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        noteCount = 0,
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
             }
+            list
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
         }
     }
 
     fun loadFolders(): List<app.goodboy13.bignotes.ui.model.FolderItem>? {
         return synchronized(foldersLock) {
-            val foldersFile = File(context.filesDir, "folders.json")
-            if (!foldersFile.exists()) return@synchronized null
-            try {
-                val text = foldersFile.readText()
-                val jsonArray = org.json.JSONArray(text)
-                val list = mutableListOf<app.goodboy13.bignotes.ui.model.FolderItem>()
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    list.add(
-                        app.goodboy13.bignotes.ui.model.FolderItem(
-                            id = obj.getString("id"),
-                            name = obj.getString("name"),
-                            noteCount = 0,
-                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
-                        )
-                    )
-                }
-                list
-            } catch (e: Exception) {
-                e.printStackTrace()
-                null
-            }
+            loadFoldersUnlocked()
         }
     }
 
@@ -512,34 +566,52 @@ class NoteStorageManager(private val context: Context) {
      * it respects user choices and will not re-create deleted items.
      */
     fun initializeDefaultWorkspaceIfEmpty(): Pair<List<app.goodboy13.bignotes.ui.model.FolderItem>, List<NoteItem>> {
-        val foldersFile = File(context.filesDir, "folders.json")
-        val indexFile = File(context.filesDir, "notes_index.json")
-        val savedNotes = listSavedNoteIds()
+        val initDefaultNote: NoteItem? = synchronized(indexLock) {
+            synchronized(foldersLock) {
+                val foldersFile = File(context.filesDir, "folders.json")
+                val indexFile = File(context.filesDir, "notes_index.json")
+                val savedNotes = listSavedNoteIds()
 
-        if (!foldersFile.exists() && !indexFile.exists() && savedNotes.isEmpty()) {
+                if (!foldersFile.exists() && !indexFile.exists() && savedNotes.isEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val defaultFolder = app.goodboy13.bignotes.ui.model.FolderItem(
+                        id = "folder_main",
+                        name = "Main",
+                        noteCount = 1,
+                        createdAt = now
+                    )
+                    val defaultNote = NoteItem(
+                        id = "note_1",
+                        folderId = "folder_main",
+                        title = "Note 1",
+                        previewText = "Empty note",
+                        createdAt = now,
+                        updatedAt = now,
+                        maxY = 0f,
+                        strokeCount = 0
+                    )
+                    if (saveFoldersUnlocked(listOf(defaultFolder))) {
+                        // Persist note bytes only after releasing indexLock/foldersLock to preserve lock order
+                        defaultNote
+                    } else null
+                } else {
+                    null
+                }
+            }
+        }
+        if (initDefaultNote != null) {
             val defaultFolder = app.goodboy13.bignotes.ui.model.FolderItem(
                 id = "folder_main",
                 name = "Main",
                 noteCount = 1,
-                createdAt = System.currentTimeMillis()
+                createdAt = initDefaultNote.createdAt
             )
-            val defaultNote = NoteItem(
-                id = "note_1",
-                folderId = "folder_main",
-                title = "Note 1",
-                previewText = "Empty note",
-                createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis(),
-                maxY = 0f,
-                strokeCount = 0
-            )
-            saveFolders(listOf(defaultFolder))
-            saveNote(defaultNote, emptyList())
-            return Pair(listOf(defaultFolder), listOf(defaultNote))
+            saveNote(initDefaultNote, emptyList())
+            return Pair(listOf(defaultFolder), listOf(initDefaultNote))
         }
 
-        val loadedFolders = loadFolders() ?: emptyList()
         val loadedNotes = loadAllNotesMetadataFast()
+        val loadedFolders = loadFolders() ?: emptyList()
         return Pair(loadedFolders, loadedNotes)
     }
 }

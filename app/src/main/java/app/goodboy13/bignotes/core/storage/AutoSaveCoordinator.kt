@@ -80,8 +80,12 @@ class AutoSaveCoordinator(
         }
     }
 
+    @Volatile
+    private var isPenCurrentlyDown: Boolean = false
+
     fun onPenContactChanged(down: Boolean, activeNoteId: String?) {
         synchronized(stateLock) {
+            isPenCurrentlyDown = down
             if (down) {
                 val noteId = activeNoteId ?: currentDirtyNoteId ?: return
                 val current = state
@@ -113,8 +117,8 @@ class AutoSaveCoordinator(
         state = AutoSaveState.Debouncing(noteId, job)
     }
 
-    private suspend fun executeSaveInternal(noteId: String) {
-        saveMutex.withLock {
+    private suspend fun executeSaveInternal(noteId: String, scheduleNextOnSuccess: Boolean = true): Boolean {
+        return saveMutex.withLock {
             val job = kotlin.coroutines.coroutineContext[Job]
             val versionAtStart: Long
             val shouldRun = synchronized(stateLock) {
@@ -130,7 +134,7 @@ class AutoSaveCoordinator(
                     true
                 }
             }
-            if (!shouldRun) return
+            if (!shouldRun) return@withLock true
 
             try {
                 onPerformSave(noteId)
@@ -143,20 +147,38 @@ class AutoSaveCoordinator(
                     if (current is AutoSaveState.Saving && current.job === job) {
                         val next = pendingDirtyNoteIds.firstOrNull()
                         if (next != null) {
-                            scheduleDebounceLocked(next)
+                            if (isPenCurrentlyDown) {
+                                state = AutoSaveState.PenActive(next)
+                            } else if (scheduleNextOnSuccess) {
+                                scheduleDebounceLocked(next)
+                            } else {
+                                state = AutoSaveState.Clean
+                            }
                         } else {
-                            state = AutoSaveState.Clean
+                            state = if (isPenCurrentlyDown) AutoSaveState.PenActive(noteId) else AutoSaveState.Clean
                         }
                     }
                 }
+                true
             } catch (ce: CancellationException) {
                 synchronized(stateLock) {
                     val current = state
                     if (current is AutoSaveState.Saving && current.job === job) {
-                        state = if (pendingDirtyNoteIds.isNotEmpty()) {
-                            AutoSaveState.Error(pendingDirtyNoteIds.first(), ce)
+                        val next = pendingDirtyNoteIds.firstOrNull()
+                        if (next != null) {
+                            if (isPenCurrentlyDown) {
+                                state = AutoSaveState.PenActive(next)
+                            } else {
+                                // Only mark Error if the cancelled note itself is still dirty;
+                                // cancelling noteA should not put an unrelated pending noteB into Error.
+                                if (pendingDirtyNoteIds.contains(noteId)) {
+                                    state = AutoSaveState.Error(noteId, ce)
+                                } else {
+                                    scheduleDebounceLocked(next)
+                                }
+                            }
                         } else {
-                            AutoSaveState.Clean
+                            state = AutoSaveState.Clean
                         }
                     }
                 }
@@ -170,6 +192,7 @@ class AutoSaveCoordinator(
                         state = AutoSaveState.Error(noteId, t)
                     }
                 }
+                false
             }
         }
     }
@@ -214,7 +237,7 @@ class AutoSaveCoordinator(
         }
     }
 
-    suspend fun flushAndAwait(targetNoteId: String? = null) {
+    suspend fun flushAndAwait(targetNoteId: String? = null): Boolean {
         val idsToFlush: List<String> = synchronized(stateLock) {
             val current = state
             if (current is AutoSaveState.Debouncing) {
@@ -224,28 +247,34 @@ class AutoSaveCoordinator(
                 pendingDirtyNoteIds.add(targetNoteId)
             }
             if (pendingDirtyNoteIds.isEmpty()) {
-                return
+                return true
             }
             pendingDirtyNoteIds.toList()
         }
-        for (id in idsToFlush) {
-            executeSaveInternal(id)
+        var allSucceeded = true
+        for (i in idsToFlush.indices) {
+            val isLast = i == idsToFlush.lastIndex
+            if (!executeSaveInternal(idsToFlush[i], scheduleNextOnSuccess = isLast)) {
+                allSucceeded = false
+            }
         }
+        return allSucceeded
     }
 
-    fun flushNow(targetNoteId: String? = null, onComplete: (() -> Unit)? = null) {
+    fun flushNow(targetNoteId: String? = null, onComplete: ((Boolean) -> Unit)? = null): Job? {
         val hasWork = synchronized(stateLock) {
             targetNoteId != null || pendingDirtyNoteIds.isNotEmpty()
         }
         if (!hasWork) {
-            onComplete?.invoke()
-            return
+            onComplete?.invoke(true)
+            return null
         }
-        scope.launch {
+        return scope.launch {
+            var ok = false
             try {
-                flushAndAwait(targetNoteId)
+                ok = flushAndAwait(targetNoteId)
             } finally {
-                onComplete?.invoke()
+                onComplete?.invoke(ok)
             }
         }
     }

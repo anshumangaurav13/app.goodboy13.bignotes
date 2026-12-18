@@ -11,9 +11,11 @@ import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModel
 import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizer
 import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOptions
 import com.google.mlkit.vision.digitalink.recognition.Ink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,9 +45,14 @@ class DigitalInkRecognitionEngine(
         }
     }
 
+    private val recognizerLock = Any()
+    @Volatile
+    private var isClosed: Boolean = false
+    @Volatile
     private var recognizer: DigitalInkRecognizer? = null
+    private val downloadInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val _downloadStatus = MutableStateFlow<ModelDownloadStatus>(ModelDownloadStatus.NotDownloaded)
+    private val _downloadStatus = MutableStateFlow<ModelDownloadStatus>(ModelDownloadStatus.Checking)
     val downloadStatus: StateFlow<ModelDownloadStatus> = _downloadStatus.asStateFlow()
 
     init {
@@ -55,6 +62,7 @@ class DigitalInkRecognitionEngine(
     }
 
     suspend fun checkAndInitModel(): Boolean {
+        if (isClosed) return false
         val targetModel = model ?: run {
             _downloadStatus.value = ModelDownloadStatus.Failed("Language $languageTag not supported")
             return false
@@ -62,6 +70,7 @@ class DigitalInkRecognitionEngine(
 
         return try {
             val isDownloaded = isModelDownloadedInternal(targetModel)
+            if (isClosed) return false
             if (isDownloaded) {
                 initRecognizer(targetModel)
                 _downloadStatus.value = ModelDownloadStatus.Ready
@@ -70,6 +79,8 @@ class DigitalInkRecognitionEngine(
                 _downloadStatus.value = ModelDownloadStatus.NotDownloaded
                 false
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "Error checking model status", e)
             _downloadStatus.value = ModelDownloadStatus.Failed(e.message ?: "Unknown error")
@@ -77,28 +88,65 @@ class DigitalInkRecognitionEngine(
         }
     }
 
-    fun downloadModelAsync(onComplete: ((Boolean) -> Unit)? = null) {
+    fun downloadModelAsync(
+        allowCellular: Boolean = false,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        if (isClosed) {
+            onComplete?.invoke(false)
+            return
+        }
+        if (_downloadStatus.value is ModelDownloadStatus.Ready) {
+            onComplete?.invoke(true)
+            return
+        }
         val targetModel = model ?: run {
             _downloadStatus.value = ModelDownloadStatus.Failed("Language $languageTag not supported")
             onComplete?.invoke(false)
+            return
+        }
+        if (!downloadInFlight.compareAndSet(false, true)) {
             return
         }
 
         _downloadStatus.value = ModelDownloadStatus.Downloading
         scope.launch {
             try {
-                val conditions = DownloadConditions.Builder().build()
+                // Re-check before downloading so cached offline models never re-download
+                if (isModelDownloadedInternal(targetModel)) {
+                    if (isClosed) {
+                        onComplete?.invoke(false)
+                        return@launch
+                    }
+                    initRecognizer(targetModel)
+                    _downloadStatus.value = ModelDownloadStatus.Ready
+                    onComplete?.invoke(true)
+                    return@launch
+                }
+
+                val conditionsBuilder = DownloadConditions.Builder()
+                if (!allowCellular) {
+                    conditionsBuilder.requireWifi()
+                }
+                val conditions = conditionsBuilder.build()
                 val success = suspendCancellableCoroutine<Boolean> { cont ->
                     remoteModelManager.download(targetModel, conditions)
                         .addOnSuccessListener {
-                            cont.resume(true)
+                            if (cont.isActive) cont.resume(true)
                         }
                         .addOnFailureListener { err ->
                             Log.e(TAG, "Model download failed", err)
-                            cont.resume(false)
+                            if (cont.isActive) cont.resume(false)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
                         }
                 }
 
+                if (isClosed) {
+                    onComplete?.invoke(false)
+                    return@launch
+                }
                 if (success) {
                     initRecognizer(targetModel)
                     _downloadStatus.value = ModelDownloadStatus.Ready
@@ -107,22 +155,34 @@ class DigitalInkRecognitionEngine(
                     _downloadStatus.value = ModelDownloadStatus.Failed("Download failed")
                     onComplete?.invoke(false)
                 }
+            } catch (ce: CancellationException) {
+                if (!isClosed) {
+                    _downloadStatus.value = ModelDownloadStatus.NotDownloaded
+                }
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Exception downloading model", e)
-                _downloadStatus.value = ModelDownloadStatus.Failed(e.message ?: "Download exception")
+                if (!isClosed) {
+                    _downloadStatus.value = ModelDownloadStatus.Failed(e.message ?: "Download exception")
+                }
                 onComplete?.invoke(false)
+            } finally {
+                downloadInFlight.set(false)
             }
         }
     }
 
     private fun initRecognizer(targetModel: DigitalInkRecognitionModel) {
-        try {
-            recognizer?.close()
-            val options = DigitalInkRecognizerOptions.builder(targetModel).build()
-            recognizer = DigitalInkRecognition.getClient(options)
-            Log.i(TAG, "DigitalInkRecognizer initialized successfully for $languageTag")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize DigitalInkRecognizer", e)
+        synchronized(recognizerLock) {
+            if (isClosed) return
+            try {
+                recognizer?.close()
+                val options = DigitalInkRecognizerOptions.builder(targetModel).build()
+                recognizer = DigitalInkRecognition.getClient(options)
+                Log.i(TAG, "DigitalInkRecognizer initialized successfully for $languageTag")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize DigitalInkRecognizer", e)
+            }
         }
     }
 
@@ -130,11 +190,14 @@ class DigitalInkRecognitionEngine(
         suspendCancellableCoroutine { cont ->
             remoteModelManager.isModelDownloaded(targetModel)
                 .addOnSuccessListener { downloaded ->
-                    cont.resume(downloaded == true)
+                    if (cont.isActive) cont.resume(downloaded == true)
                 }
                 .addOnFailureListener { err ->
                     Log.w(TAG, "Error checking if model is downloaded", err)
-                    cont.resume(false)
+                    if (cont.isActive) cont.resume(false)
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.cancel()
                 }
         }
 
@@ -143,30 +206,43 @@ class DigitalInkRecognitionEngine(
      * Returns the highest-confidence recognized text, or null if recognition fails or model is not ready.
      */
     suspend fun recognizeCluster(cluster: StrokeCluster): String? {
-        val client = recognizer ?: run {
-            if (_downloadStatus.value is ModelDownloadStatus.NotDownloaded) {
-                // Attempt to auto-check once
+        if (isClosed || cluster.strokes.isEmpty()) return null
+
+        val client = synchronized(recognizerLock) { recognizer } ?: run {
+            if (_downloadStatus.value is ModelDownloadStatus.NotDownloaded ||
+                _downloadStatus.value is ModelDownloadStatus.Checking
+            ) {
                 if (checkAndInitModel()) {
-                    recognizer
+                    synchronized(recognizerLock) { recognizer }
                 } else null
             } else null
         } ?: return null
 
-        if (cluster.strokes.isEmpty()) return null
-
         val ink = convertClusterToInk(cluster)
         return try {
-            suspendCancellableCoroutine { cont ->
+            // Synchronize task dispatch against close() so client.recognize() never runs on a closed recognizer
+            val task = synchronized(recognizerLock) {
+                if (isClosed || recognizer !== client) return null
                 client.recognize(ink)
+            }
+            suspendCancellableCoroutine { cont ->
+                task
                     .addOnSuccessListener { result ->
                         val topCandidate = result.candidates.firstOrNull()?.text?.trim()
-                        cont.resume(if (topCandidate.isNullOrEmpty()) null else topCandidate)
+                        if (cont.isActive) {
+                            cont.resume(if (topCandidate.isNullOrEmpty()) null else topCandidate)
+                        }
                     }
                     .addOnFailureListener { err ->
                         Log.w(TAG, "Ink recognition failed for cluster ${cluster.clusterId}", err)
-                        cont.resume(null)
+                        if (cont.isActive) cont.resume(null)
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
                     }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w(TAG, "Recognition error", e)
             null
@@ -191,7 +267,11 @@ class DigitalInkRecognitionEngine(
     }
 
     fun close() {
-        recognizer?.close()
-        recognizer = null
+        isClosed = true
+        scope.cancel()
+        synchronized(recognizerLock) {
+            recognizer?.close()
+            recognizer = null
+        }
     }
 }

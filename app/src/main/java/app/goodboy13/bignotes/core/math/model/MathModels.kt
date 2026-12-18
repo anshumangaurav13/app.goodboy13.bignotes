@@ -23,6 +23,7 @@ sealed class MathResult {
  * UI state for the floating math result overlay.
  */
 data class MathOverlayState(
+    val noteId: String = "",
     val expression: String,
     val result: MathResult,
     val worldBounds: RectF,

@@ -14,12 +14,16 @@ import app.goodboy13.bignotes.core.search.recognition.DigitalInkRecognitionEngin
 import app.goodboy13.bignotes.core.storage.BigNoteDocument
 import app.goodboy13.bignotes.core.storage.NoteStorageManager
 import app.goodboy13.bignotes.core.storage.RecognizedTextBlock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +44,7 @@ class HandwritingSearchManager(
     private val searchDao: HandwritingSearchDao = SearchDatabase.getInstance(context).handwritingSearchDao()
 
     private val activeIndexingJobs = ConcurrentHashMap<String, Job>()
+    private val noteToFolderId = ConcurrentHashMap<String, String>()
     // Per-note cache mapping exact stroke-cluster signature -> recognized text to avoid re-running ML Kit on unchanged clusters
     private val clusterTextCache = ConcurrentHashMap<String, MutableMap<String, String>>()
     // Per-note seed cache from persisted RecognizedTextBlocks (matched by exact cluster bounds on first edit after load)
@@ -49,8 +54,8 @@ class HandwritingSearchManager(
 
     val downloadStatus: StateFlow<ModelDownloadStatus> = recognitionEngine.downloadStatus
 
-    fun downloadModel(onComplete: ((Boolean) -> Unit)? = null) {
-        recognitionEngine.downloadModelAsync(onComplete)
+    fun downloadModel(allowCellular: Boolean = false, onComplete: ((Boolean) -> Unit)? = null) {
+        recognitionEngine.downloadModelAsync(allowCellular = allowCellular, onComplete = onComplete)
     }
 
     suspend fun getIndexedTimestamps(): Map<String, Long> = withContext(Dispatchers.IO) {
@@ -63,6 +68,7 @@ class HandwritingSearchManager(
      */
     suspend fun indexFromDocumentIfCached(folderId: String, doc: BigNoteDocument): Boolean = withContext(Dispatchers.IO) {
         if (doc.textBlocks.isEmpty()) return@withContext false
+        noteToFolderId[doc.noteId] = folderId
         val seedMap = HashMap<String, String>(doc.textBlocks.size)
         val entities = doc.textBlocks.map { tb ->
             seedMap[bboxKey(tb.minX, tb.minY, tb.maxX, tb.maxY)] = tb.text
@@ -95,17 +101,20 @@ class HandwritingSearchManager(
         strokes: List<Stroke>,
         debounceMs: Long = DEFAULT_INDEX_DEBOUNCE_MS
     ) {
-        activeIndexingJobs[noteId]?.cancel()
-        val job = scope.launch {
+        noteToFolderId[noteId] = folderId
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (debounceMs > 0L) {
                     delay(debounceMs)
                 }
+                if (!isActive || activeIndexingJobs[noteId] !== job) return@launch
 
                 // 1. Spatially cluster ink strokes into lines/phrases
                 val clusters = withContext(Dispatchers.Default) {
                     StrokeClusterer.clusterStrokes(noteId, strokes)
                 }
+                if (!isActive || activeIndexingJobs[noteId] !== job) return@launch
 
                 if (clusters.isEmpty()) {
                     clusterTextCache.remove(noteId)
@@ -129,6 +138,7 @@ class HandwritingSearchManager(
                 var mlKitCalls = 0
 
                 for (cluster in clusters) {
+                    if (!isActive || activeIndexingJobs[noteId] !== job) return@launch
                     val sig = computeClusterSignature(cluster)
                     val bKey = bboxKey(cluster.minX, cluster.minY, cluster.maxX, cluster.maxY)
                     val cachedText = noteSigCache?.get(sig) ?: bboxSeed?.get(bKey)
@@ -175,6 +185,7 @@ class HandwritingSearchManager(
                     }
                 }
 
+                if (!isActive || activeIndexingJobs[noteId] !== job) return@launch
                 clusterTextCache[noteId] = nextSigCache
 
                 val prevSnapshot = lastIndexedSnapshots[noteId]
@@ -185,22 +196,27 @@ class HandwritingSearchManager(
 
                 // 3. Atomically update the search database for this note
                 searchDao.deleteForNote(noteId)
+                if (!isActive || activeIndexingJobs[noteId] !== job) return@launch
                 if (entities.isNotEmpty()) {
                     searchDao.insertAll(entities)
                     Log.d(TAG, "Indexed ${entities.size} clusters ($mlKitCalls new ML Kit calls) for note $noteId")
                 }
 
                 // 4. Persist recognized text blocks into .bignote file only when text content changed
-                noteStorageManager.updateNoteTextBlocks(noteId, textBlocks)
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (isActive && activeIndexingJobs[noteId] === job) {
+                    noteStorageManager.updateNoteTextBlocks(noteId, textBlocks)
+                }
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Error indexing note $noteId", e)
             } finally {
-                activeIndexingJobs.remove(noteId)
+                // Only remove THIS job; never evict a newer replacement job
+                activeIndexingJobs.remove(noteId, job)
             }
         }
-        activeIndexingJobs[noteId] = job
+        activeIndexingJobs.put(noteId, job)?.cancel()
+        job.start()
     }
 
     /**
@@ -312,17 +328,32 @@ class HandwritingSearchManager(
 
     suspend fun deleteNote(noteId: String) = withContext(Dispatchers.IO) {
         activeIndexingJobs.remove(noteId)?.cancel()
+        noteToFolderId.remove(noteId)
         clusterTextCache.remove(noteId)
         docBboxTextSeed.remove(noteId)
         lastIndexedSnapshots.remove(noteId)
         searchDao.deleteForNote(noteId)
     }
 
-    suspend fun deleteFolder(folderId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteFolder(folderId: String, noteIds: Collection<String> = emptyList()) = withContext(Dispatchers.IO) {
+        val trackedIds = noteToFolderId.entries.filter { it.value == folderId }.map { it.key }
+        val allIds = (trackedIds + noteIds).toSet()
+        for (id in allIds) {
+            activeIndexingJobs.remove(id)?.cancel()
+            noteToFolderId.remove(id)
+            clusterTextCache.remove(id)
+            docBboxTextSeed.remove(id)
+            lastIndexedSnapshots.remove(id)
+        }
         searchDao.deleteForFolder(folderId)
     }
 
     fun close() {
+        for ((_, job) in activeIndexingJobs) {
+            job.cancel()
+        }
+        activeIndexingJobs.clear()
+        scope.cancel()
         recognitionEngine.close()
     }
 

@@ -178,16 +178,21 @@ fun SettingsDialog(
     val cardBg = AppleColors.secondaryGroupedBackground(isDark)
     val reducedMotion = rememberReducedMotion()
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = sheetBg,
             shadowElevation = 18.dp,
             border = BorderStroke(0.75.dp, AppleColors.separator(isDark)),
             modifier = Modifier
-                .widthIn(min = 380.dp, max = 520.dp)
-                .fillMaxHeight(0.82f)
-                .padding(4.dp)
+                .fillMaxWidth()
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxHeight(0.84f)
         ) {
             Column(
                 modifier = Modifier
@@ -1759,6 +1764,7 @@ private fun HandwritingDetail(
                         )
                         Text(
                             text = when (modelStatus) {
+                                is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.Checking -> "Checking model status..."
                                 is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.Ready -> "Ready • 100% Offline"
                                 is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.Downloading -> "Downloading model pack (~20MB)..."
                                 is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.NotDownloaded -> "Not downloaded (~20MB)"
@@ -1782,6 +1788,13 @@ private fun HandwritingDetail(
                 )
 
                 when (modelStatus) {
+                    is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.Checking -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Checking local model...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.NotDownloaded,
                     is app.goodboy13.bignotes.core.search.model.ModelDownloadStatus.Failed -> {
                         Button(

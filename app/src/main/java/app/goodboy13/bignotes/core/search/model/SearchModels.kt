@@ -35,6 +35,7 @@ data class SearchHit(
  * Status of the offline ML Kit Digital Ink Recognition model.
  */
 sealed class ModelDownloadStatus {
+    object Checking : ModelDownloadStatus()
     object NotDownloaded : ModelDownloadStatus()
     object Downloading : ModelDownloadStatus()
     object Ready : ModelDownloadStatus()
