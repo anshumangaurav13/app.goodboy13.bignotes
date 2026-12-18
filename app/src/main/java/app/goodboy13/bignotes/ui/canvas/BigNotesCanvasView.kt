@@ -154,9 +154,13 @@ fun BigNotesCanvasView(
 
     var internalSelectedImage by remember { mutableStateOf<app.goodboy13.bignotes.core.model.CanvasImage?>(null) }
     val effectiveSelectedImage = selectedImage ?: internalSelectedImage
+    val currentSelectedImage by rememberUpdatedState(effectiveSelectedImage)
+    val currentOnSelectedImageChange by rememberUpdatedState(onSelectedImageChange)
+    val currentOnUndoRedoStateChanged by rememberUpdatedState(onUndoRedoStateChanged)
+    val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val updateSelectedImage: (app.goodboy13.bignotes.core.model.CanvasImage?) -> Unit = { img ->
         internalSelectedImage = img
-        onSelectedImageChange?.invoke(img)
+        currentOnSelectedImageChange?.invoke(img)
     }
 
     val worldPageHeight = remember(pageFormat, margin) {
@@ -193,9 +197,11 @@ fun BigNotesCanvasView(
                     this.holdToEraseEnabled = holdToEraseEnabled
                     this.holdToEraseDelayMs = holdToEraseDelayMs
 
-                    this.onUndoRedoStateChanged = onUndoRedoStateChanged
+                    this.onUndoRedoStateChanged = { canUndo, canRedo ->
+                        currentOnUndoRedoStateChanged(canUndo, canRedo)
+                    }
                     this.onViewportChanged = { zoom, _, _, _ ->
-                        onZoomChanged(zoom)
+                        currentOnZoomChanged(zoom)
                         overlayState.viewportTick++
                     }
                     this.onScrollActiveChanged = { scrolling ->
@@ -232,7 +238,8 @@ fun BigNotesCanvasView(
                         updateSelectedImage(img)
                     }
                     this.onImagesChanged = { imgs ->
-                        if (effectiveSelectedImage != null && imgs.none { it.id == effectiveSelectedImage.id }) {
+                        val activeSel = currentSelectedImage
+                        if (activeSel != null && imgs.none { it.id == activeSel.id }) {
                             updateSelectedImage(null)
                         }
                     }
@@ -277,6 +284,12 @@ fun BigNotesCanvasView(
                 view.onStrokesChanged = onStrokesChanged
                 view.onPenContactChanged = onPenContactChanged
                 view.onColorPicked = onColorPicked
+            },
+            onRelease = { view ->
+                view.release()
+                if (canvasViewRef === view) {
+                    canvasViewRef = null
+                }
             },
             modifier = Modifier.fillMaxSize()
         )

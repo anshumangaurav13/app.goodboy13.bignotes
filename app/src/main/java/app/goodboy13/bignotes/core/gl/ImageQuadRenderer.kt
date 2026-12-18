@@ -1,6 +1,7 @@
 package app.goodboy13.bignotes.core.gl
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.opengl.GLES30
 import android.opengl.GLUtils
@@ -9,12 +10,17 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * High-performance GLES 3.0 textured quad renderer for images on the infinite canvas.
- * Renders images beneath ink strokes with bilinear texture filtering and non-destructive UV cropping.
+ * Renders images beneath ink strokes with bilinear texture filtering, non-destructive UV cropping,
+ * off-GL-thread downsampled decoding, GL_MAX_TEXTURE_SIZE clamping, and LRU texture eviction.
  */
 class ImageQuadRenderer {
 
@@ -22,11 +28,25 @@ class ImageQuadRenderer {
     private var uMvpMatrixLoc = -1
     private var uTextureLoc = -1
     private var isInitialized = false
+    private var maxTextureSize = 2048
 
-    private val textureCache = mutableMapOf<String, Int>()
+    private val textureCache = LinkedHashMap<String, Int>(16, 0.75f, true)
+    private val decodedBitmaps = ConcurrentHashMap<String, Bitmap>()
+    private val pendingDecodes: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val failedFiles: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
     private var vertexBuffer: FloatBuffer? = null
 
+    @Volatile
+    private var isReleased = false
+
+    private val decodeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BigNotes-ImgDecode").apply { isDaemon = true }
+    }
+
     companion object {
+        private const val MAX_CACHED_TEXTURES = 32
+        private const val MAX_DECODE_DIMENSION = 2048
+
         private const val VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec2 a_texCoord;
@@ -48,29 +68,67 @@ in vec2 v_texCoord;
 out vec4 fragColor;
 
 void main() {
-    vec4 col = texture(u_texture, v_texCoord);
-    fragColor = vec4(col.rgb * col.a, col.a);
+    // BitmapFactory decodes premultiplied bitmaps; GLUtils.texImage2D preserves premultiplied RGB.
+    fragColor = texture(u_texture, v_texCoord);
 }
 """
+
+        internal fun computeInSampleSize(srcW: Int, srcH: Int, maxDim: Int): Int {
+            var sampleSize = 1
+            if (srcW <= 0 || srcH <= 0 || maxDim <= 0) return 1
+            while ((srcW / sampleSize) > maxDim || (srcH / sampleSize) > maxDim) {
+                sampleSize *= 2
+            }
+            return sampleSize
+        }
+
+        internal fun decodeDownsampledBitmap(file: File, maxDim: Int): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
+                return scaled
+            }
+            return decoded
+        }
     }
 
     fun initGl() {
         if (isInitialized) return
+        isReleased = false
+        val maxTex = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
+        maxTextureSize = if (maxTex[0] > 0) maxTex[0] else 2048
+
         val vs = loadShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
         val fs = loadShader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+        try {
+            program = GLES30.glCreateProgram()
+            GLES30.glAttachShader(program, vs)
+            GLES30.glAttachShader(program, fs)
+            GLES30.glLinkProgram(program)
 
-        program = GLES30.glCreateProgram()
-        GLES30.glAttachShader(program, vs)
-        GLES30.glAttachShader(program, fs)
-        GLES30.glLinkProgram(program)
-
-        val linkStatus = IntArray(1)
-        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
-        if (linkStatus[0] == 0) {
-            val error = GLES30.glGetProgramInfoLog(program)
-            GLES30.glDeleteProgram(program)
-            program = 0
-            throw RuntimeException("ImageQuadRenderer shader link error: $error")
+            val linkStatus = IntArray(1)
+            GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
+            if (linkStatus[0] == 0) {
+                val error = GLES30.glGetProgramInfoLog(program)
+                GLES30.glDeleteProgram(program)
+                program = 0
+                throw RuntimeException("ImageQuadRenderer shader link error: $error")
+            }
+        } finally {
+            GLES30.glDeleteShader(vs)
+            GLES30.glDeleteShader(fs)
         }
 
         uMvpMatrixLoc = GLES30.glGetUniformLocation(program, "u_mvpMatrix")
@@ -97,22 +155,18 @@ void main() {
         return shader
     }
 
-    fun getTextureId(context: Context, fileName: String): Int {
-        val cached = textureCache[fileName]
-        if (cached != null && cached != 0) return cached
-
-        val mediaDir = File(context.filesDir, "bignotes_media")
-        val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, fileName) ?: return 0
-        if (!file.exists()) return 0
-
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return 0
-
+    private fun uploadBitmapToTexture(fileName: String, bitmap: Bitmap): Int {
         val textures = IntArray(1)
         GLES30.glGenTextures(1, textures, 0)
         val texId = textures[0]
         if (texId == 0) {
             bitmap.recycle()
             return 0
+        }
+
+        // Clear any prior GL error before checking our upload
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+            // drain
         }
 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
@@ -122,16 +176,93 @@ void main() {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+        val err = GLES30.glGetError()
         bitmap.recycle()
 
+        if (err != GLES30.GL_NO_ERROR) {
+            GLES30.glDeleteTextures(1, intArrayOf(texId), 0)
+            failedFiles.add(fileName)
+            return 0
+        }
+
         textureCache[fileName] = texId
+        evictLruIfNeeded()
         return texId
+    }
+
+    private fun evictLruIfNeeded() {
+        val iter = textureCache.entries.iterator()
+        while (textureCache.size > MAX_CACHED_TEXTURES && iter.hasNext()) {
+            val entry = iter.next()
+            val id = entry.value
+            iter.remove()
+            if (id != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+            }
+        }
+    }
+
+    fun getTextureId(
+        context: Context,
+        fileName: String,
+        allowSyncDecode: Boolean = false,
+        onTextureReady: (() -> Unit)? = null
+    ): Int {
+        val cached = textureCache[fileName]
+        if (cached != null && cached != 0) return cached
+
+        val readyBitmap = decodedBitmaps.remove(fileName)
+        if (readyBitmap != null) {
+            return if (!readyBitmap.isRecycled) uploadBitmapToTexture(fileName, readyBitmap) else 0
+        }
+
+        if (failedFiles.contains(fileName)) return 0
+
+        val mediaDir = File(context.filesDir, "bignotes_media")
+        val file = app.goodboy13.bignotes.core.storage.SafeStoragePaths.resolveChildFile(mediaDir, fileName) ?: return 0
+        if (!file.exists()) return 0
+
+        val targetMaxDim = minOf(maxTextureSize, MAX_DECODE_DIMENSION)
+        if (allowSyncDecode) {
+            val bmp = decodeDownsampledBitmap(file, targetMaxDim) ?: run {
+                failedFiles.add(fileName)
+                return 0
+            }
+            return uploadBitmapToTexture(fileName, bmp)
+        }
+
+        if (isReleased || !pendingDecodes.add(fileName)) return 0
+        val appFile = file
+        try {
+            decodeExecutor.execute {
+                try {
+                    if (isReleased) return@execute
+                    val bmp = decodeDownsampledBitmap(appFile, targetMaxDim)
+                    if (bmp == null) {
+                        failedFiles.add(fileName)
+                    } else if (isReleased) {
+                        bmp.recycle()
+                    } else {
+                        val prev = decodedBitmaps.put(fileName, bmp)
+                        if (prev != null && !prev.isRecycled) prev.recycle()
+                        onTextureReady?.invoke()
+                    }
+                } finally {
+                    pendingDecodes.remove(fileName)
+                }
+            }
+        } catch (_: Exception) {
+            pendingDecodes.remove(fileName)
+        }
+        return 0
     }
 
     fun render(
         images: List<CanvasImage>,
         mvpMatrix: FloatArray,
-        context: Context
+        context: Context,
+        allowSyncDecode: Boolean = false,
+        onTextureReady: (() -> Unit)? = null
     ) {
         if (images.isEmpty() || !isInitialized) return
 
@@ -145,7 +276,7 @@ void main() {
         val vBuf = vertexBuffer ?: return
 
         for (img in images) {
-            val texId = getTextureId(context, img.localFileName)
+            val texId = getTextureId(context, img.localFileName, allowSyncDecode, onTextureReady)
             if (texId == 0) continue
 
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -207,10 +338,39 @@ void main() {
     fun releaseTextures() {
         for (texId in textureCache.values) {
             if (texId != 0) {
-                val arr = intArrayOf(texId)
-                GLES30.glDeleteTextures(1, arr, 0)
+                GLES30.glDeleteTextures(1, intArrayOf(texId), 0)
             }
         }
         textureCache.clear()
+    }
+
+    fun cleanup() {
+        isReleased = true
+        releaseTextures()
+        if (program != 0) {
+            GLES30.glDeleteProgram(program)
+            program = 0
+        }
+        for (bmp in decodedBitmaps.values) {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        decodedBitmaps.clear()
+        pendingDecodes.clear()
+        failedFiles.clear()
+        vertexBuffer = null
+        uMvpMatrixLoc = -1
+        uTextureLoc = -1
+        isInitialized = false
+        decodeExecutor.shutdownNow()
+    }
+
+    fun resetGlHandles() {
+        textureCache.clear()
+        failedFiles.clear()
+        program = 0
+        vertexBuffer = null
+        uMvpMatrixLoc = -1
+        uTextureLoc = -1
+        isInitialized = false
     }
 }

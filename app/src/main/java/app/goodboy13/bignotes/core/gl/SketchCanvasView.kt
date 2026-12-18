@@ -97,6 +97,11 @@ class SketchCanvasView @JvmOverloads constructor(
         pageStates.remove(pageId)
     }
 
+    fun clearAllPageStates() {
+        pageStates.clear()
+        currentPageId = ""
+    }
+
     fun syncCurrentPageStateFromRenderer() {
         if (currentPageId.isNotEmpty()) {
             val state = getOrCreatePageState(currentPageId)
@@ -406,6 +411,7 @@ class SketchCanvasView @JvmOverloads constructor(
     private var longPressRunnable: Runnable? = null
     private var downScreenX = 0f
     private var downScreenY = 0f
+    private var downPointerId = -1
     private var isLongPressConsumed = false
 
     // Shape Snapping ("QuickShape" hold-to-snap)
@@ -455,7 +461,7 @@ class SketchCanvasView @JvmOverloads constructor(
         holdToEraseAnchorSx = initSx
         holdToEraseAnchorSy = initSy
         val r = Runnable {
-            if (touchState is CanvasTouchState.Inking && activeStrokePoints.size < 8) {
+            if (touchState is CanvasTouchState.Inking) {
                 cancelShapeSnapTimer()
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 activeStrokePoints.clear()
@@ -508,7 +514,8 @@ class SketchCanvasView @JvmOverloads constructor(
         val visibleWidth = (w - renderer.viewOffsetX).coerceAtLeast(100f)
         val effScale = renderer.zoomScale
         val minPanX = if (effScale > 1.001f) -visibleWidth * (effScale - 1.0f) else 0f
-        renderer.panX = (renderer.panX + dx).coerceIn(minPanX, 0f)
+        val effDx = if (renderer.isFlippedHorizontal) -dx else dx
+        renderer.panX = (renderer.panX + effDx).coerceIn(minPanX, 0f)
         renderer.panY = (renderer.panY + dy).coerceAtMost(0f)
         syncCurrentPageStateFromRenderer()
         if (kotlin.math.abs(dy) > 0.5f) {
@@ -517,11 +524,11 @@ class SketchCanvasView @JvmOverloads constructor(
     }
 
     fun zoomAt(focalScreenX: Float, focalScreenY: Float, newZoom: Float) {
-        panZoomAndRotate(focalScreenX, focalScreenY, focalScreenX, focalScreenY, newZoom, 0f)
+        panZoomAndRotate(focalScreenX, focalScreenY, focalScreenX, focalScreenY, newZoom, renderer.rotationDegrees)
     }
 
     fun panAndZoom(dx: Float, dy: Float, focalScreenX: Float, focalScreenY: Float, newZoom: Float) {
-        panZoomAndRotate(focalScreenX, focalScreenY, focalScreenX + dx, focalScreenY + dy, newZoom, 0f)
+        panZoomAndRotate(focalScreenX, focalScreenY, focalScreenX + dx, focalScreenY + dy, newZoom, renderer.rotationDegrees)
     }
 
     fun panZoomAndRotate(
@@ -537,17 +544,20 @@ class SketchCanvasView @JvmOverloads constructor(
         val targetZoom = if (isZoomLocked) renderer.zoomScale else newZoom.coerceIn(1.0f, 2.0f)
         val factor = targetZoom / renderer.zoomScale
 
-        val vx = prevFocalX - renderer.viewOffsetX - renderer.panX
+        val effPrevX = if (renderer.isFlippedHorizontal) w + renderer.viewOffsetX - prevFocalX else prevFocalX
+        val effCurX = if (renderer.isFlippedHorizontal) w + renderer.viewOffsetX - curFocalX else curFocalX
+
+        val vx = effPrevX - renderer.viewOffsetX - renderer.panX
         val vy = prevFocalY - renderer.viewOffsetY - renderer.panY
 
         val rx = factor * vx
         val ry = factor * vy
 
         val minPanX = if (targetZoom > 1.001f) -visibleWidth * (targetZoom - 1.0f) else 0f
-        renderer.panX = (curFocalX - renderer.viewOffsetX - rx).coerceIn(minPanX, 0f)
+        renderer.panX = (effCurX - renderer.viewOffsetX - rx).coerceIn(minPanX, 0f)
         renderer.panY = (curFocalY - renderer.viewOffsetY - ry).coerceAtMost(0f)
         renderer.zoomScale = targetZoom
-        renderer.rotationDegrees = 0f
+        renderer.rotationDegrees = if (isRotationLocked) renderer.rotationDegrees else newRotation
         syncCurrentPageStateFromRenderer()
     }
 
@@ -699,6 +709,9 @@ class SketchCanvasView @JvmOverloads constructor(
             isAutoHandwritingEnabled = false
         }
         frontBufferedRenderer = GLFrontBufferedRenderer(this, renderer)
+        renderer.onAsyncAssetReady = {
+            post { requestRedraw() }
+        }
 
         holder.addCallback(object : android.view.SurfaceHolder.Callback {
             override fun surfaceCreated(holder: android.view.SurfaceHolder) {
@@ -755,7 +768,7 @@ class SketchCanvasView @JvmOverloads constructor(
     fun screenToWorld(screenX: Float, screenY: Float): Pair<Float, Float> {
         val effectiveScreenX = if (renderer.isFlippedHorizontal) {
             val w = if (width > 0) width.toFloat() else (if (renderer.currentViewWidth > 0f) renderer.currentViewWidth else 1200f)
-            w - screenX
+            w + renderer.viewOffsetX - screenX
         } else {
             screenX
         }
@@ -790,7 +803,7 @@ class SketchCanvasView @JvmOverloads constructor(
         val effY = ry * effScale + renderer.viewOffsetY + renderer.panY
         val screenX = if (renderer.isFlippedHorizontal) {
             val w = if (width > 0) width.toFloat() else (if (renderer.currentViewWidth > 0f) renderer.currentViewWidth else 1200f)
-            w - effX
+            w + renderer.viewOffsetX - effX
         } else {
             effX
         }
@@ -911,37 +924,41 @@ class SketchCanvasView @JvmOverloads constructor(
             return true
         }
 
-        // Long-press paste detector (Stylus & Finger paste from clipboard)
+        // Long-press paste detector (only fires when idle or finger-navigating so active drawing/erasing is never clobbered)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downScreenX = event.x
                 downScreenY = event.y
+                downPointerId = event.getPointerId(0)
                 isLongPressConsumed = false
                 longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
-                if (StrokeClipboard.hasContent) {
+                if (StrokeClipboard.hasContent && (touchState is CanvasTouchState.Idle || touchState is CanvasTouchState.FingerNavigation)) {
                     longPressRunnable = Runnable {
-                        if (StrokeClipboard.hasContent) {
+                        val canPaste = touchState is CanvasTouchState.Idle || touchState is CanvasTouchState.FingerNavigation
+                        if (canPaste && StrokeClipboard.hasContent) {
                             isLongPressConsumed = true
-                            activeStrokePoints.clear()
-                            liveSegmentGenerator = null
-                            frontBufferedRenderer?.renderFrontBufferedLayer(
-                                FrontBufferPacket(clearBeforeDraw = true)
-                            )
-                            frontBufferedRenderer?.commit()
-                            if (touchState is CanvasTouchState.FingerNavigation) {
-                                touchState = CanvasTouchState.Idle
-                            }
+                            cancelHoldToEraseTimer()
+                            cancelShapeSnapTimer()
+                            onPenContactChanged?.invoke(false)
+                            onEraserReticleChanged?.invoke(0f, 0f, 0f, eraserMode, false)
+                            touchState = CanvasTouchState.Idle
+                            val pastedCount = StrokeClipboard.count
                             val (wx, wy) = screenToWorld(downScreenX, downScreenY)
                             pasteFromClipboard(wx, wy)
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            onToastMessage?.invoke("Pasted ${StrokeClipboard.count} strokes")
+                            if (pastedCount > 0) {
+                                onToastMessage?.invoke("Pasted $pastedCount stroke${if (pastedCount == 1) "" else "s"}")
+                            }
                         }
                     }
                     longPressHandler.postDelayed(longPressRunnable!!, 450L)
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                val dist = kotlin.math.hypot((event.x - downScreenX).toDouble(), (event.y - downScreenY).toDouble())
+                val pIdx = if (downPointerId != -1) event.findPointerIndex(downPointerId) else 0
+                val px = if (pIdx >= 0) event.getX(pIdx) else event.x
+                val py = if (pIdx >= 0) event.getY(pIdx) else event.y
+                val dist = kotlin.math.hypot((px - downScreenX).toDouble(), (py - downScreenY).toDouble())
                 if (dist > 16.0 || event.pointerCount > 1) {
                     longPressRunnable?.let {
                         longPressHandler.removeCallbacks(it)
@@ -949,13 +966,30 @@ class SketchCanvasView @JvmOverloads constructor(
                     }
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_DOWN -> {
                 longPressRunnable?.let {
                     longPressHandler.removeCallbacks(it)
                     longPressRunnable = null
                 }
                 if (isLongPressConsumed) {
                     isLongPressConsumed = false
+                    downPointerId = -1
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                longPressRunnable?.let {
+                    longPressHandler.removeCallbacks(it)
+                    longPressRunnable = null
+                }
+                downPointerId = -1
+                if (isLongPressConsumed) {
+                    isLongPressConsumed = false
+                    cancelHoldToEraseTimer()
+                    cancelShapeSnapTimer()
+                    onPenContactChanged?.invoke(false)
+                    onEraserReticleChanged?.invoke(0f, 0f, 0f, eraserMode, false)
+                    touchState = CanvasTouchState.Idle
                     return true
                 }
             }
@@ -1020,8 +1054,12 @@ class SketchCanvasView @JvmOverloads constructor(
 
             val (wx, wy) = screenToWorld(sx, sy)
 
-            // LASSO TOOL (STYLUS)
-            if (!isErasing && activeTool == ActiveTool.LASSO) {
+            // LASSO TOOL (STYLUS) — latch mode in touchState so mid-stroke tool/barrel flips cannot abandon active gestures
+            val inLassoGesture = touchState is CanvasTouchState.LassoTracing || touchState is CanvasTouchState.SelectionDragging
+            val shouldStartLasso = (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
+                !isErasing && activeTool == ActiveTool.LASSO &&
+                (touchState is CanvasTouchState.Idle || touchState is CanvasTouchState.FingerNavigation)
+            if (inLassoGesture || shouldStartLasso) {
                 val bounds = selectionBounds
                 val isInsideSelection = if (bounds != null && selectedStrokes.isNotEmpty()) {
                     val pad = 24f / renderer.zoomScale
@@ -1159,23 +1197,23 @@ class SketchCanvasView @JvmOverloads constructor(
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (isHoldToEraseActive) {
-                        performEraserMove(sx, sy, wx, wy, effectiveEraserMode)
-                        return true
-                    }
-                    if (holdToEraseRunnable != null) {
-                        val dist = kotlin.math.hypot((sx - holdToEraseAnchorSx).toDouble(), (sy - holdToEraseAnchorSy).toDouble())
-                        if (dist > 14.0) {
-                            cancelHoldToEraseTimer()
+                    when (val state = touchState) {
+                        is CanvasTouchState.Erasing -> {
+                            performEraserMove(sx, sy, wx, wy, state.mode)
                         }
-                    }
-                    if (isErasing) {
-                        performEraserMove(sx, sy, wx, wy, effectiveEraserMode)
-                    } else {
-                        if (motionPredictionEnabled) {
-                            motionEventPredictor.record(event)
+                        is CanvasTouchState.Inking, is CanvasTouchState.HoldingQuickShape -> {
+                            if (holdToEraseRunnable != null) {
+                                val dist = kotlin.math.hypot((sx - holdToEraseAnchorSx).toDouble(), (sy - holdToEraseAnchorSy).toDouble())
+                                if (dist > 14.0) {
+                                    cancelHoldToEraseTimer()
+                                }
+                            }
+                            if (motionPredictionEnabled) {
+                                motionEventPredictor.record(event)
+                            }
+                            performPencilMove(event, stylusPointerIndex, effPressure, wx, wy)
                         }
-                        performPencilMove(event, stylusPointerIndex, effPressure, wx, wy)
+                        else -> {}
                     }
                     return true
                 }
@@ -1184,130 +1222,133 @@ class SketchCanvasView @JvmOverloads constructor(
                     if (event.actionMasked == MotionEvent.ACTION_UP || event.actionIndex == stylusPointerIndex) {
                         cancelHoldToEraseTimer()
                         cancelShapeSnapTimer()
-                        if (!isErasing && motionPredictionEnabled) {
+                        val state = touchState
+                        if (state !is CanvasTouchState.Erasing && motionPredictionEnabled) {
                             motionEventPredictor.record(event)
                         }
 
-                        if (isHoldToEraseActive) {
-                            finalizeEraserSession(effectiveEraserMode)
-                            return true
-                        }
-
-                        if (isErasing) {
-                            finalizeEraserSession(effectiveEraserMode)
-                        } else if (isHoldingSnappedShape && currentSnappedShape != null) {
-                            val lastPoint = activeStrokePoints.lastOrNull()
-                            val commitPressure = lastPoint?.pressure ?: effPressure
-                            val time = lastPoint?.timeMillis ?: event.eventTime
-                            val snappedPoints = currentSnappedShape!!.toStrokePoints(commitPressure, time, sourcePoints = activeStrokePoints)
-                            activeStrokePoints.clear()
-                            activeStrokePoints.addAll(snappedPoints)
-                            finalizeCurrentStroke()
-                        } else {
-                            val lastPoint = activeStrokePoints.lastOrNull()
-                            val commitPressure = lastPoint?.pressure ?: effPressure
-                            val curTimeNanos = getEventTimeNanos(event)
-                            val (curTilt, curOrient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
-                            val endSpeed = lastPoint?.speed ?: 0f
-                            val stride = app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT
-                            if (strokeStabilizationEnabled) {
-                                val catchUps = strokeStabilizer.finish(wx, wy, commitPressure, curTimeNanos, curTilt, curOrient, endSpeed)
-                                val gen = liveSegmentGenerator
-                                val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
-                                rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
-                                var catchUpSegs = 0
-                                for (idx in catchUps.indices) {
-                                    val p = catchUps[idx]
-                                    activeStrokePoints.add(p)
-                                    if (gen != null) {
-                                        val isFinal = idx == catchUps.lastIndex
-                                        catchUpSegs += gen.addPointRaw(p, poolBuf, catchUpSegs * stride, isFinal = isFinal)
+                        when (state) {
+                            is CanvasTouchState.Erasing -> {
+                                finalizeEraserSession(state.mode)
+                            }
+                            is CanvasTouchState.HoldingQuickShape -> {
+                                val lastPoint = activeStrokePoints.lastOrNull()
+                                val commitPressure = lastPoint?.pressure ?: effPressure
+                                val time = lastPoint?.timeMillis ?: event.eventTime
+                                val snappedPoints = state.shape.toStrokePoints(commitPressure, time, sourcePoints = activeStrokePoints)
+                                activeStrokePoints.clear()
+                                activeStrokePoints.addAll(snappedPoints)
+                                finalizeCurrentStroke()
+                            }
+                            is CanvasTouchState.Inking -> {
+                                val lastPoint = activeStrokePoints.lastOrNull()
+                                val commitPressure = lastPoint?.pressure ?: effPressure
+                                val curTimeNanos = getEventTimeNanos(event)
+                                val (curTilt, curOrient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
+                                val endSpeed = lastPoint?.speed ?: 0f
+                                val stride = app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT
+                                if (strokeStabilizationEnabled) {
+                                    val catchUps = strokeStabilizer.finish(wx, wy, commitPressure, curTimeNanos, curTilt, curOrient, endSpeed)
+                                    val gen = liveSegmentGenerator
+                                    val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
+                                    rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
+                                    var catchUpSegs = 0
+                                    for (idx in catchUps.indices) {
+                                        val p = catchUps[idx]
+                                        activeStrokePoints.add(p)
+                                        if (gen != null) {
+                                            val isFinal = idx == catchUps.lastIndex
+                                            catchUpSegs += gen.addPointRaw(p, poolBuf, catchUpSegs * stride, isFinal = isFinal)
+                                        }
                                     }
-                                }
-                                if (catchUpSegs > 0 || hasPredictedTailInStroke) {
-                                    hasPredictedTailInStroke = false
-                                    val segsCopy = if (catchUpSegs > 0) poolBuf.copyOf(catchUpSegs * stride) else null
-                                    frontBufferedRenderer?.renderFrontBufferedLayer(
-                                        FrontBufferPacket(
-                                            rawSegments = segsCopy,
-                                            rawSegmentCount = catchUpSegs,
-                                            clearBeforeDraw = false,
-                                            tone = renderer.currentTone,
-                                            colorRgb = renderer.currentColorRgb,
-                                            baseWidth = renderer.currentBaseWidth,
-                                            isInk = renderer.isCurrentInk,
-                                            isHighlighter = renderer.isCurrentHighlighter
-                                        )
-                                    )
-                                }
-                            } else {
-                                if (lastPoint == null) {
-                                    activeStrokePoints.add(StrokePoint(wx, wy, commitPressure, event.eventTime, curTimeNanos, curTilt, curOrient, 0f))
-                                    if (hasPredictedTailInStroke) {
+                                    if (catchUpSegs > 0 || hasPredictedTailInStroke) {
                                         hasPredictedTailInStroke = false
+                                        val segsCopy = if (catchUpSegs > 0) poolBuf.copyOf(catchUpSegs * stride) else null
                                         frontBufferedRenderer?.renderFrontBufferedLayer(
-                                            FrontBufferPacket(clearBeforeDraw = false)
+                                            FrontBufferPacket(
+                                                rawSegments = segsCopy,
+                                                rawSegmentCount = catchUpSegs,
+                                                clearBeforeDraw = false,
+                                                tone = renderer.currentTone,
+                                                colorRgb = renderer.currentColorRgb,
+                                                baseWidth = renderer.currentBaseWidth,
+                                                isInk = renderer.isCurrentInk,
+                                                isHighlighter = renderer.isCurrentHighlighter
+                                            )
                                         )
                                     }
                                 } else {
-                                    val dist = kotlin.math.hypot((wx - lastPoint.x).toDouble(), (wy - lastPoint.y).toDouble()).toFloat()
-                                    if (dist >= 0.5f) {
-                                        val curPt = StrokePoint(wx, wy, commitPressure, event.eventTime, curTimeNanos, curTilt, curOrient, endSpeed)
-                                        activeStrokePoints.add(curPt)
-                                        val gen = liveSegmentGenerator
-                                        if (gen != null) {
-                                            val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
-                                            rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
-                                            val finalSegCount = gen.addPointRaw(curPt, poolBuf, 0, isFinal = true)
-                                            if (finalSegCount > 0 || hasPredictedTailInStroke) {
-                                                hasPredictedTailInStroke = false
-                                                val segsCopy = if (finalSegCount > 0) poolBuf.copyOf(finalSegCount * stride) else null
-                                                frontBufferedRenderer?.renderFrontBufferedLayer(
-                                                    FrontBufferPacket(
-                                                        rawSegments = segsCopy,
-                                                        rawSegmentCount = finalSegCount,
-                                                        clearBeforeDraw = false,
-                                                        tone = renderer.currentTone,
-                                                        colorRgb = renderer.currentColorRgb,
-                                                        baseWidth = renderer.currentBaseWidth,
-                                                        isInk = renderer.isCurrentInk,
-                                                        isHighlighter = renderer.isCurrentHighlighter
-                                                    )
-                                                )
-                                            }
+                                    if (lastPoint == null) {
+                                        activeStrokePoints.add(StrokePoint(wx, wy, commitPressure, event.eventTime, curTimeNanos, curTilt, curOrient, 0f))
+                                        if (hasPredictedTailInStroke) {
+                                            hasPredictedTailInStroke = false
+                                            frontBufferedRenderer?.renderFrontBufferedLayer(
+                                                FrontBufferPacket(clearBeforeDraw = false)
+                                            )
                                         }
-                                    } else if (hasPredictedTailInStroke) {
-                                        hasPredictedTailInStroke = false
-                                        frontBufferedRenderer?.renderFrontBufferedLayer(
-                                            FrontBufferPacket(clearBeforeDraw = false)
-                                        )
+                                    } else {
+                                        val dist = kotlin.math.hypot((wx - lastPoint.x).toDouble(), (wy - lastPoint.y).toDouble()).toFloat()
+                                        if (dist >= 0.5f) {
+                                            val curPt = StrokePoint(wx, wy, commitPressure, event.eventTime, curTimeNanos, curTilt, curOrient, endSpeed)
+                                            activeStrokePoints.add(curPt)
+                                            val gen = liveSegmentGenerator
+                                            if (gen != null) {
+                                                val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
+                                                rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
+                                                val finalSegCount = gen.addPointRaw(curPt, poolBuf, 0, isFinal = true)
+                                                if (finalSegCount > 0 || hasPredictedTailInStroke) {
+                                                    hasPredictedTailInStroke = false
+                                                    val segsCopy = if (finalSegCount > 0) poolBuf.copyOf(finalSegCount * stride) else null
+                                                    frontBufferedRenderer?.renderFrontBufferedLayer(
+                                                        FrontBufferPacket(
+                                                            rawSegments = segsCopy,
+                                                            rawSegmentCount = finalSegCount,
+                                                            clearBeforeDraw = false,
+                                                            tone = renderer.currentTone,
+                                                            colorRgb = renderer.currentColorRgb,
+                                                            baseWidth = renderer.currentBaseWidth,
+                                                            isInk = renderer.isCurrentInk,
+                                                            isHighlighter = renderer.isCurrentHighlighter
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        } else if (hasPredictedTailInStroke) {
+                                            hasPredictedTailInStroke = false
+                                            frontBufferedRenderer?.renderFrontBufferedLayer(
+                                                FrontBufferPacket(clearBeforeDraw = false)
+                                            )
+                                        }
                                     }
                                 }
+                                finalizeCurrentStroke()
                             }
-                            finalizeCurrentStroke()
+                            else -> {
+                                onPenContactChanged?.invoke(false)
+                            }
                         }
                     }
                     return true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    if (!isErasing && motionPredictionEnabled) {
+                    val state = touchState
+                    if (state !is CanvasTouchState.Erasing && motionPredictionEnabled) {
                         motionEventPredictor.record(event)
                     }
                     hasPredictedTailInStroke = false
                     cancelHoldToEraseTimer()
                     cancelShapeSnapTimer()
                     strokeStabilizer.reset()
-                    if (isHoldToEraseActive) {
-                        finalizeEraserSession(effectiveEraserMode)
-                    } else if (isErasing) {
-                        finalizeEraserSession(effectiveEraserMode)
+                    if (state is CanvasTouchState.Erasing) {
+                        finalizeEraserSession(state.mode)
                     } else {
                         lastPointTimeNanos = 0L
                         lastRecordedTimeNanos = 0L
                         activeStrokePoints.clear()
                         liveSegmentGenerator = null
                         touchState = CanvasTouchState.Idle
+                        onPenContactChanged?.invoke(false)
                         frontBufferedRenderer?.renderFrontBufferedLayer(
                             FrontBufferPacket(clearBeforeDraw = true)
                         )
@@ -2001,16 +2042,22 @@ class SketchCanvasView @JvmOverloads constructor(
         var hasModified = false
 
         if (session.mode == EraserMode.WHOLE_STROKE) {
+            val removedIds = HashSet<String>()
             for (stroke in candidates) {
                 if (EraserEngine.doesStrokeIntersectCircle(stroke, wx, wy, worldRadius)) {
                     session.recordWholeStrokeErased(stroke)
                     spatialIndex.remove(stroke.id)
-                    renderer.removeStrokes(setOf(stroke.id))
+                    removedIds.add(stroke.id)
                     hasModified = true
                 }
             }
+            if (removedIds.isNotEmpty()) {
+                renderer.removeStrokes(removedIds)
+            }
         } else {
-            // Precision Eraser
+            // Precision Eraser — batch all removals and replacements into a single renderer update
+            val removedIds = HashSet<String>()
+            val addedSubStrokes = ArrayList<Stroke>()
             for (stroke in candidates) {
                 if (!EraserEngine.doesStrokeIntersectCircle(stroke, wx, wy, worldRadius)) continue
 
@@ -2020,13 +2067,16 @@ class SketchCanvasView @JvmOverloads constructor(
                 if (wasCut) {
                     session.recordPrecisionCut(stroke, subStrokes)
                     spatialIndex.remove(stroke.id)
-                    renderer.replaceStrokes(setOf(stroke.id), subStrokes)
-
+                    removedIds.add(stroke.id)
+                    addedSubStrokes.addAll(subStrokes)
                     for (sub in subStrokes) {
                         spatialIndex.insert(sub)
                     }
                     hasModified = true
                 }
+            }
+            if (removedIds.isNotEmpty()) {
+                renderer.replaceStrokes(removedIds, addedSubStrokes)
             }
         }
 
@@ -2321,6 +2371,11 @@ class SketchCanvasView @JvmOverloads constructor(
                     renderer.addCommittedStroke(s)
                     spatialIndex.insert(s)
                 }
+                if (action.previousImages.isNotEmpty()) {
+                    renderer.setImages(action.previousImages)
+                    onImagesChanged?.invoke(renderer.images.toList())
+                }
+                syncCurrentPageStateFromRenderer()
                 onCanvasMutation?.invoke(CanvasMutation.Inserted(action.previousStrokes))
             }
             is CanvasAction.AddImage -> {
@@ -2373,6 +2428,8 @@ class SketchCanvasView @JvmOverloads constructor(
             is CanvasAction.ClearCanvas -> {
                 renderer.clearCanvas()
                 spatialIndex.clear()
+                syncCurrentPageStateFromRenderer()
+                onImagesChanged?.invoke(emptyList())
                 onCanvasMutation?.invoke(CanvasMutation.Cleared)
             }
             is CanvasAction.AddImage -> {
@@ -2507,14 +2564,17 @@ class SketchCanvasView @JvmOverloads constructor(
 
     fun clearCanvas() {
         val existing = renderer.getCommittedStrokes()
-        if (existing.isNotEmpty()) {
-            undoRedoManager.pushAction(CanvasAction.ClearCanvas(existing))
+        val existingImages = renderer.images.toList()
+        if (existing.isNotEmpty() || existingImages.isNotEmpty()) {
+            undoRedoManager.pushAction(CanvasAction.ClearCanvas(existing, existingImages))
         }
         renderer.clearCanvas()
         spatialIndex.clear()
+        syncCurrentPageStateFromRenderer()
         requestRedraw()
         onCanvasMutation?.invoke(CanvasMutation.Cleared)
         onStrokesChanged?.invoke(emptyList())
+        onImagesChanged?.invoke(emptyList())
     }
 
     fun resetViewport() {
@@ -2572,14 +2632,41 @@ class SketchCanvasView @JvmOverloads constructor(
         onViewportChanged?.invoke(renderer.zoomScale, renderer.panX, renderer.panY, renderer.rotationDegrees)
     }
 
+    override fun onDetachedFromWindow() {
+        stopFling()
+        cancelHoldToEraseTimer()
+        cancelShapeSnapTimer()
+        longPressHandler.removeCallbacksAndMessages(null)
+        longPressRunnable = null
+        shapeSnapHandler.removeCallbacksAndMessages(null)
+        shapeSnapRunnable = null
+        holdToEraseHandler.removeCallbacksAndMessages(null)
+        holdToEraseRunnable = null
+        if (pendingRedrawFrames > 0) {
+            pendingRedrawFrames = 0
+            Choreographer.getInstance().removeFrameCallback(vsyncRedrawCallback)
+        }
+        super.onDetachedFromWindow()
+    }
+
     fun release() {
         stopFling()
+        cancelHoldToEraseTimer()
+        cancelShapeSnapTimer()
+        longPressHandler.removeCallbacksAndMessages(null)
+        longPressRunnable = null
+        shapeSnapHandler.removeCallbacksAndMessages(null)
+        shapeSnapRunnable = null
+        holdToEraseHandler.removeCallbacksAndMessages(null)
+        holdToEraseRunnable = null
+        renderer.onAsyncAssetReady = null
         if (pendingRedrawFrames > 0) {
             pendingRedrawFrames = 0
             Choreographer.getInstance().removeFrameCallback(vsyncRedrawCallback)
         }
         velocityTracker?.recycle()
         velocityTracker = null
+        spatialIndex.close()
         val fbr = frontBufferedRenderer
         frontBufferedRenderer = null
         if (fbr != null && fbr.isValid()) {

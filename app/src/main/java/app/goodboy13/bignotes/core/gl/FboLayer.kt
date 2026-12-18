@@ -51,6 +51,8 @@ class FboLayer {
 
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, prevFbo[0])
+            cleanup()
             throw RuntimeException("FBO incomplete status: $status")
         }
 

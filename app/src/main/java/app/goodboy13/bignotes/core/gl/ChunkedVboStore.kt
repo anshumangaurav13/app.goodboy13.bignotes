@@ -251,9 +251,12 @@ class ChunkedVboStore {
             return
         }
 
+        val meshes = ArrayList<CachedStrokeMesh>(chunk.strokes.size)
         var requiredVerts = 0
         for (i in 0 until chunk.strokes.size) {
-            requiredVerts += getMesh(chunk.strokes[i]).vertexCount
+            val mesh = getMesh(chunk.strokes[i])
+            meshes.add(mesh)
+            requiredVerts += mesh.vertexCount
         }
 
         if (requiredVerts == 0) {
@@ -265,9 +268,8 @@ class ChunkedVboStore {
         val floatBuf = ensureScratchBuffer(requiredVerts)
         var totalVerts = 0
 
-        for (i in 0 until chunk.strokes.size) {
-            val stroke = chunk.strokes[i]
-            val mesh = getMesh(stroke)
+        for (i in 0 until meshes.size) {
+            val mesh = meshes[i]
             val vCount = mesh.vertexCount
             if (vCount == 0) continue
 
@@ -283,6 +285,9 @@ class ChunkedVboStore {
         if (chunk.vboId == 0) {
             val vbos = IntArray(1)
             GLES30.glGenBuffers(1, vbos, 0)
+            if (vbos[0] == 0) {
+                return
+            }
             chunk.vboId = vbos[0]
         }
 
@@ -377,6 +382,7 @@ class ChunkedVboStore {
             if (scratchVboId == 0) {
                 val vbos = IntArray(1)
                 GLES30.glGenBuffers(1, vbos, 0)
+                if (vbos[0] == 0) return
                 scratchVboId = vbos[0]
             }
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, scratchVboId)
@@ -402,6 +408,7 @@ class ChunkedVboStore {
         if (scratchVboId == 0) {
             val vbos = IntArray(1)
             GLES30.glGenBuffers(1, vbos, 0)
+            if (vbos[0] == 0) return
             scratchVboId = vbos[0]
         }
 
@@ -487,6 +494,18 @@ class ChunkedVboStore {
         }
         scratchDirectByteBuffer = null
         scratchFloatBuffer = null
+    }
+
+    @Synchronized
+    fun resetGlHandles() {
+        synchronized(pendingDeleteVbos) {
+            pendingDeleteVbos.clear()
+        }
+        scratchVboId = 0
+        for (chunk in chunks) {
+            chunk.vboId = 0
+            chunk.isDirty = true
+        }
     }
 }
 

@@ -8,7 +8,10 @@ sealed class CanvasAction {
     data class InsertStrokes(val strokes: List<Stroke>) : CanvasAction()
     data class RemoveStrokes(val strokes: List<Stroke>) : CanvasAction()
     data class ReplaceStrokes(val removed: List<Stroke>, val added: List<Stroke>) : CanvasAction()
-    data class ClearCanvas(val previousStrokes: List<Stroke>) : CanvasAction()
+    data class ClearCanvas(
+        val previousStrokes: List<Stroke>,
+        val previousImages: List<app.goodboy13.bignotes.core.model.CanvasImage> = emptyList()
+    ) : CanvasAction()
 
     data class AddImage(val image: app.goodboy13.bignotes.core.model.CanvasImage) : CanvasAction()
     data class RemoveImage(val image: app.goodboy13.bignotes.core.model.CanvasImage) : CanvasAction()

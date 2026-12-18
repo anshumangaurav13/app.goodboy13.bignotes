@@ -172,6 +172,10 @@ class SketchCanvasRenderer(
     var fboRenderedWidth: Int = 0
     @Volatile
     var fboRenderedHeight: Int = 0
+    var onAsyncAssetReady: (() -> Unit)? = null
+    private var lastEglContext: android.opengl.EGLContext? = null
+    private var patchRawSegments = FloatArray(1024 * 16)
+
     // Monotonic scene generation prevents UI-thread mutations from being overwritten by in-flight GL FBO renders.
     private val sceneGeneration = AtomicLong(1L)
     @Volatile
@@ -313,13 +317,14 @@ class SketchCanvasRenderer(
     }
 
     fun setStrokes(strokes: List<Stroke>) {
+        // Clear meshCache BEFORE rebuilding stores so strokes are only tessellated once
+        meshCache.clear()
         val highlighters = strokes.filter { it.isHighlighter }
         val pencils = strokes.filter { !it.isHighlighter && !it.isInk }
         val pens = strokes.filter { !it.isHighlighter && it.isInk }
         highlighterStore.setAllStrokes(highlighters, ::getOrCreateMesh)
         pencilStore.setAllStrokes(pencils, ::getOrCreateMesh)
         penStore.setAllStrokes(pens, ::getOrCreateMesh)
-        meshCache.clear()
         isFboDirty = true
     }
 
@@ -331,7 +336,6 @@ class SketchCanvasRenderer(
         } else {
             penStore.appendStroke(stroke, ::getOrCreateMesh)
         }
-        getOrCreateMesh(stroke)
         isFboDirty = true
     }
 
@@ -343,9 +347,6 @@ class SketchCanvasRenderer(
         if (highlighters.isNotEmpty()) highlighterStore.appendStrokes(highlighters, ::getOrCreateMesh)
         if (pencils.isNotEmpty()) pencilStore.appendStrokes(pencils, ::getOrCreateMesh)
         if (pens.isNotEmpty()) penStore.appendStrokes(pens, ::getOrCreateMesh)
-        for (s in strokes) {
-            getOrCreateMesh(s)
-        }
         isFboDirty = true
     }
 
@@ -490,7 +491,33 @@ class SketchCanvasRenderer(
 
     fun getMaxStrokeY(): Float = maxOf(highlighterStore.getMaxStrokeY(), maxOf(pencilStore.getMaxStrokeY(), penStore.getMaxStrokeY()))
 
+    private fun resetAllGlHandlesForContextLoss() {
+        graphiteShader = null
+        blitShader = null
+        committedFbo = null
+        noiseTextureId = 0
+        fboWidth = 0
+        fboHeight = 0
+        pageSeparatorRenderer.resetGlHandles()
+        gridRenderer.resetGlHandles()
+        imageQuadRenderer.resetGlHandles()
+        highlighterStore.resetGlHandles()
+        pencilStore.resetGlHandles()
+        penStore.resetGlHandles()
+        isGlInitialized = false
+        isFboDirty = true
+    }
+
     private fun ensureGlInitialized(width: Int, height: Int) {
+        val curCtx = android.opengl.EGL14.eglGetCurrentContext()
+        if (curCtx == null || curCtx == android.opengl.EGL14.EGL_NO_CONTEXT) {
+            return
+        }
+        if (lastEglContext != null && lastEglContext != curCtx) {
+            resetAllGlHandlesForContextLoss()
+        }
+        lastEglContext = curCtx
+
         if (!isGlInitialized) {
             val shader = GraphiteShader(context)
             shader.init()
@@ -542,17 +569,20 @@ class SketchCanvasRenderer(
         rotation: Float,
         isFlipped: Boolean,
         worldOffsetX: Float = 0f,
-        worldOffsetY: Float = 0f
+        worldOffsetY: Float = 0f,
+        offsetX: Float = viewOffsetX,
+        offsetY: Float = viewOffsetY,
+        pScale: Float = pageScale
     ) {
         Matrix.setIdentityM(matrix, 0)
         if (isFlipped) {
-            val flipCenterX = viewOffsetX + (viewWidth - viewOffsetX) * 0.5f
+            val flipCenterX = offsetX + (viewWidth - offsetX) * 0.5f
             Matrix.translateM(matrix, 0, flipCenterX, 0f, 0f)
             Matrix.scaleM(matrix, 0, -1f, 1f, 1f)
             Matrix.translateM(matrix, 0, -flipCenterX, 0f, 0f)
         }
-        Matrix.translateM(matrix, 0, panX + viewOffsetX, panY + viewOffsetY, 0f)
-        val effScale = zoom * pageScale
+        Matrix.translateM(matrix, 0, panX + offsetX, panY + offsetY, 0f)
+        val effScale = zoom * pScale
         Matrix.scaleM(matrix, 0, effScale, effScale, 1.0f)
         if (rotation != 0f) {
             Matrix.rotateM(matrix, 0, rotation, 0f, 0f, 1f)
@@ -937,33 +967,62 @@ class SketchCanvasRenderer(
 
         val shader = graphiteShader
         if (shader != null && activeConfirmedSegCount > 0) {
-            GLES30.glEnable(GLES30.GL_BLEND)
-            if (isCurrentInk && !isDarkMode) {
-                GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-            } else {
-                GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            val inkCfg = inkBleedConfig
+            val maxAniso = if (isCurrentHighlighter || isCurrentInk) 1.0f else 2.25f
+            val pad = when {
+                isCurrentHighlighter -> maxOf(currentBaseWidth * 2.5f, 6.0f) + 1.0f
+                isCurrentInk -> (currentBaseWidth * 0.5f) * (1.0f + inkCfg.quadMarginRatio) + 1.5f
+                else -> maxOf(currentBaseWidth * 0.5f, 0.8f) * maxAniso + 1.5f
             }
-            applyInkShaderParams()
-            shader.invertColors = isDarkMode
-            shader.use(frontBufferMvpMatrix, noiseTextureId)
-            val targetBuf = getFrontBuffer(activeConfirmedSegCount * 6)
-            val mesh = StrokeTessellator.tessellateRawSegmentsInRect(
-                activeConfirmedSegments,
-                activeConfirmedSegCount,
-                lastPredWorldMinX,
-                lastPredWorldMinY,
-                lastPredWorldMaxX,
-                lastPredWorldMaxY,
-                currentTone,
-                currentBaseWidth,
-                targetBuf,
-                frontBufferDirectByteBuffer,
-                colorRgb = currentColorRgb,
-                isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter
-            )
-            if (mesh.vertexCount > 0) {
-                shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+            // Pre-filter only intersecting segments into a bounded scratch slice so direct buffer
+            // allocation stays proportional to the dirty patch instead of total stroke length.
+            val maxPatchSegs = 1024
+            var patchCount = 0
+            var srcOff = 0
+            for (i in 0 until activeConfirmedSegCount) {
+                val x0 = activeConfirmedSegments[srcOff]
+                val y0 = activeConfirmedSegments[srcOff + 1]
+                val x1 = activeConfirmedSegments[srcOff + 6]
+                val y1 = activeConfirmedSegments[srcOff + 7]
+                if (maxOf(x0, x1) + pad >= lastPredWorldMinX && minOf(x0, x1) - pad <= lastPredWorldMaxX &&
+                    maxOf(y0, y1) + pad >= lastPredWorldMinY && minOf(y0, y1) - pad <= lastPredWorldMaxY
+                ) {
+                    if (patchCount >= maxPatchSegs) break
+                    System.arraycopy(activeConfirmedSegments, srcOff, patchRawSegments, patchCount * 16, 16)
+                    patchCount++
+                }
+                srcOff += 16
+            }
+            if (patchCount > 0) {
+                GLES30.glEnable(GLES30.GL_BLEND)
+                if (isCurrentInk && !isDarkMode) {
+                    GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                } else {
+                    GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                }
+                applyInkShaderParams(inkCfg)
+                shader.invertColors = isDarkMode
+                shader.use(frontBufferMvpMatrix, noiseTextureId)
+                val targetBuf = getFrontBuffer(patchCount * 6)
+                val mesh = StrokeTessellator.tessellateRawSegmentsInRect(
+                    patchRawSegments,
+                    patchCount,
+                    lastPredWorldMinX,
+                    lastPredWorldMinY,
+                    lastPredWorldMaxX,
+                    lastPredWorldMaxY,
+                    currentTone,
+                    currentBaseWidth,
+                    targetBuf,
+                    frontBufferDirectByteBuffer,
+                    colorRgb = currentColorRgb,
+                    isInk = isCurrentInk,
+                    isHighlighter = isCurrentHighlighter,
+                    quadMarginRatio = inkCfg.quadMarginRatio
+                )
+                if (mesh.vertexCount > 0) {
+                    shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
+                }
             }
         }
 
@@ -1219,7 +1278,10 @@ class SketchCanvasRenderer(
         computeWorldToViewMatrix(
             fboWorldToViewMatrix,
             width.toFloat(),
-            cam.panX, cam.panY, cam.zoomScale, cam.rotationDegrees, cam.isFlippedHorizontal
+            cam.panX, cam.panY, cam.zoomScale, cam.rotationDegrees, cam.isFlippedHorizontal,
+            offsetX = cam.viewOffsetX,
+            offsetY = cam.viewOffsetY,
+            pScale = cam.pageScale
         )
 
         Matrix.multiplyMM(fboMvpMatrix, 0, fboOrthoMatrix, 0, fboWorldToViewMatrix, 0)
@@ -1302,7 +1364,16 @@ class SketchCanvasRenderer(
                 img.centerX + halfW >= visMinX && img.centerX - halfW <= visMaxX &&
                 img.centerY + halfH >= visMinY && img.centerY - halfH <= visMaxY
             }.sortedBy { it.zIndex }
-            imageQuadRenderer.render(visibleImages, fboMvpMatrix, context)
+            imageQuadRenderer.render(
+                visibleImages,
+                fboMvpMatrix,
+                context,
+                allowSyncDecode = false,
+                onTextureReady = {
+                    markDirty()
+                    onAsyncAssetReady?.invoke()
+                }
+            )
         }
 
         val inkCfg = inkBleedConfig
@@ -1379,15 +1450,15 @@ class SketchCanvasRenderer(
      * Must be called on the GL thread where the OpenGL context is current.
      */
     fun sampleRenderedPixel(screenX: Float, screenY: Float, viewWidth: Int, viewHeight: Int): Long {
-        ensureGlInitialized(viewWidth, viewHeight)
-        val fbo = committedFbo ?: return paperColor.colorHex
-        if (fbo.fboId == 0 || fbo.width <= 0 || fbo.height <= 0) {
-            return paperColor.colorHex
-        }
-
         val curCtx = android.opengl.EGL14.eglGetCurrentContext()
         if (curCtx == null || curCtx == android.opengl.EGL14.EGL_NO_CONTEXT) {
             android.util.Log.e("SketchCanvasRenderer", "sampleRenderedPixel: EGL context is NOT current!")
+            return paperColor.colorHex
+        }
+
+        ensureGlInitialized(viewWidth, viewHeight)
+        val fbo = committedFbo ?: return paperColor.colorHex
+        if (fbo.fboId == 0 || fbo.width <= 0 || fbo.height <= 0) {
             return paperColor.colorHex
         }
 
@@ -1502,18 +1573,27 @@ class SketchCanvasRenderer(
             blitShader?.cleanup()
             committedFbo?.cleanup()
             pageSeparatorRenderer.cleanup()
+            gridRenderer.destroyGl()
             if (noiseTextureId != 0) {
                 GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
             }
             highlighterStore.cleanup()
             pencilStore.cleanup()
             penStore.cleanup()
-            imageQuadRenderer.releaseTextures()
+            imageQuadRenderer.cleanup()
+        } else {
+            pageSeparatorRenderer.resetGlHandles()
+            gridRenderer.resetGlHandles()
+            imageQuadRenderer.resetGlHandles()
+            highlighterStore.resetGlHandles()
+            pencilStore.resetGlHandles()
+            penStore.resetGlHandles()
         }
         graphiteShader = null
         blitShader = null
         committedFbo = null
         noiseTextureId = 0
+        lastEglContext = null
         frontBufferDirectByteBuffer = null
         frontBufferFloatBuffer = null
         meshCache.clear()

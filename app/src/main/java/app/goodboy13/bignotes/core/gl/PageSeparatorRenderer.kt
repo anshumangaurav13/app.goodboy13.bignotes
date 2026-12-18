@@ -188,6 +188,13 @@ class PageSeparatorRenderer {
         lastGeneratedWidth = -1f
     }
 
+    fun resetGlHandles() {
+        vboId = 0
+        programId = 0
+        vertexCount = 0
+        lastGeneratedWidth = -1f
+    }
+
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES30.glCreateShader(type)
         GLES30.glShaderSource(shader, source)

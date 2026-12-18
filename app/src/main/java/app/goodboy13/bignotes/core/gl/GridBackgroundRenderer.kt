@@ -100,19 +100,23 @@ class GridBackgroundRenderer {
 
         val vs = loadShader(GLES30.GL_VERTEX_SHADER, vertexShaderSource)
         val fs = loadShader(GLES30.GL_FRAGMENT_SHADER, fragmentShaderSource)
+        try {
+            programId = GLES30.glCreateProgram()
+            GLES30.glAttachShader(programId, vs)
+            GLES30.glAttachShader(programId, fs)
+            GLES30.glLinkProgram(programId)
 
-        programId = GLES30.glCreateProgram()
-        GLES30.glAttachShader(programId, vs)
-        GLES30.glAttachShader(programId, fs)
-        GLES30.glLinkProgram(programId)
-
-        val linkStatus = IntArray(1)
-        GLES30.glGetProgramiv(programId, GLES30.GL_LINK_STATUS, linkStatus, 0)
-        if (linkStatus[0] == 0) {
-            val log = GLES30.glGetProgramInfoLog(programId)
-            GLES30.glDeleteProgram(programId)
-            programId = 0
-            throw RuntimeException("GridBackgroundRenderer program link failed: $log")
+            val linkStatus = IntArray(1)
+            GLES30.glGetProgramiv(programId, GLES30.GL_LINK_STATUS, linkStatus, 0)
+            if (linkStatus[0] == 0) {
+                val log = GLES30.glGetProgramInfoLog(programId)
+                GLES30.glDeleteProgram(programId)
+                programId = 0
+                throw RuntimeException("GridBackgroundRenderer program link failed: $log")
+            }
+        } finally {
+            GLES30.glDeleteShader(vs)
+            GLES30.glDeleteShader(fs)
         }
 
         uInvMvpLoc = GLES30.glGetUniformLocation(programId, "u_InvMvpMatrix")
@@ -199,6 +203,23 @@ class GridBackgroundRenderer {
             GLES30.glDeleteProgram(programId)
             programId = 0
         }
+        uInvMvpLoc = -1
+        uGridSpacingLoc = -1
+        uOpacityLoc = -1
+        uGridStyleLoc = -1
+        uDotRadiusLoc = -1
+        uGridColorLoc = -1
+    }
+
+    fun resetGlHandles() {
+        vboId = 0
+        programId = 0
+        uInvMvpLoc = -1
+        uGridSpacingLoc = -1
+        uOpacityLoc = -1
+        uGridStyleLoc = -1
+        uDotRadiusLoc = -1
+        uGridColorLoc = -1
     }
 
     private fun loadShader(type: Int, source: String): Int {
