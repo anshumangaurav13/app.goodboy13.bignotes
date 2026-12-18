@@ -1226,8 +1226,18 @@ class SketchCanvasView @JvmOverloads constructor(
                                 }
                                 if (catchUpSegs > 0 || hasPredictedTailInStroke) {
                                     hasPredictedTailInStroke = false
+                                    val segsCopy = if (catchUpSegs > 0) poolBuf.copyOf(catchUpSegs * stride) else null
                                     frontBufferedRenderer?.renderFrontBufferedLayer(
-                                        FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = catchUpSegs, clearBeforeDraw = false)
+                                        FrontBufferPacket(
+                                            rawSegments = segsCopy,
+                                            rawSegmentCount = catchUpSegs,
+                                            clearBeforeDraw = false,
+                                            tone = renderer.currentTone,
+                                            colorRgb = renderer.currentColorRgb,
+                                            baseWidth = renderer.currentBaseWidth,
+                                            isInk = renderer.isCurrentInk,
+                                            isHighlighter = renderer.isCurrentHighlighter
+                                        )
                                     )
                                 }
                             } else {
@@ -1251,8 +1261,18 @@ class SketchCanvasView @JvmOverloads constructor(
                                             val finalSegCount = gen.addPointRaw(curPt, poolBuf, 0, isFinal = true)
                                             if (finalSegCount > 0 || hasPredictedTailInStroke) {
                                                 hasPredictedTailInStroke = false
+                                                val segsCopy = if (finalSegCount > 0) poolBuf.copyOf(finalSegCount * stride) else null
                                                 frontBufferedRenderer?.renderFrontBufferedLayer(
-                                                    FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = finalSegCount, clearBeforeDraw = false)
+                                                    FrontBufferPacket(
+                                                        rawSegments = segsCopy,
+                                                        rawSegmentCount = finalSegCount,
+                                                        clearBeforeDraw = false,
+                                                        tone = renderer.currentTone,
+                                                        colorRgb = renderer.currentColorRgb,
+                                                        baseWidth = renderer.currentBaseWidth,
+                                                        isInk = renderer.isCurrentInk,
+                                                        isHighlighter = renderer.isCurrentHighlighter
+                                                    )
                                                 )
                                             }
                                         }
@@ -1674,9 +1694,20 @@ class SketchCanvasView @JvmOverloads constructor(
         liveSegmentGenerator = gen
         val poolBuf = rawSegmentPool[rawSegmentPoolIdx]
         rawSegmentPoolIdx = (rawSegmentPoolIdx + 1) % rawSegmentPool.size
+        val stride = app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT
         val segCount = gen.startRaw(pt, poolBuf, 0)
+        val segsCopy = if (segCount > 0) poolBuf.copyOf(segCount * stride) else null
         frontBufferedRenderer?.renderFrontBufferedLayer(
-            FrontBufferPacket(rawSegments = poolBuf, rawSegmentCount = segCount, clearBeforeDraw = true)
+            FrontBufferPacket(
+                rawSegments = segsCopy,
+                rawSegmentCount = segCount,
+                clearBeforeDraw = true,
+                tone = renderer.currentTone,
+                colorRgb = renderer.currentColorRgb,
+                baseWidth = renderer.currentBaseWidth,
+                isInk = isInk,
+                isHighlighter = isHighlighter
+            )
         )
     }
 
@@ -1889,13 +1920,20 @@ class SketchCanvasView @JvmOverloads constructor(
 
         if (totalRawSegments > 0 || predSegCount > 0 || hasPredictedTailInStroke) {
             hasPredictedTailInStroke = predSegCount > 0
+            val rawCopy = if (totalRawSegments > 0) poolBuf.copyOf(totalRawSegments * stride) else null
+            val predCopy = if (predSegCount > 0 && predBuf != null) predBuf.copyOf(predSegCount * stride) else null
             frontBufferedRenderer?.renderFrontBufferedLayer(
                 FrontBufferPacket(
-                    rawSegments = poolBuf,
+                    rawSegments = rawCopy,
                     rawSegmentCount = totalRawSegments,
-                    predictedSegments = predBuf,
+                    predictedSegments = predCopy,
                     predictedSegmentCount = predSegCount,
-                    clearBeforeDraw = false
+                    clearBeforeDraw = false,
+                    tone = renderer.currentTone,
+                    colorRgb = renderer.currentColorRgb,
+                    baseWidth = renderer.currentBaseWidth,
+                    isInk = isInk,
+                    isHighlighter = isHighlighter
                 )
             )
         }
@@ -2542,8 +2580,16 @@ class SketchCanvasView @JvmOverloads constructor(
         }
         velocityTracker?.recycle()
         velocityTracker = null
-        frontBufferedRenderer?.release(true)
-        renderer.cleanup()
+        val fbr = frontBufferedRenderer
+        frontBufferedRenderer = null
+        if (fbr != null && fbr.isValid()) {
+            // Run GL resource deletions on the owning EGL thread before releasing the renderer
+            fbr.execute { renderer.cleanup() }
+            fbr.release(false)
+        } else {
+            fbr?.release(true)
+            renderer.cleanup()
+        }
     }
 }
 

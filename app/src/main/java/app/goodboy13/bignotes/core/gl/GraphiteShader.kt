@@ -26,17 +26,17 @@ class GraphiteShader(private val context: Context) {
     private var uMeniscusRimLocation: Int = -1
     private var uChromaHaloLocation: Int = -1
 
-    var bleedRatio: Float = InkBleedConfig.DEFAULT.bleedRatio
-    var bleedPower: Float = InkBleedConfig.DEFAULT.bleedPower
-    var coreShiftRatio: Float = InkBleedConfig.DEFAULT.coreShiftRatio
-    var bleedBaseOpacity: Float = InkBleedConfig.DEFAULT.bleedBaseOpacity
-    var aaWidth: Float = InkBleedConfig.DEFAULT.aaWidth
-    var paperGrainMix: Float = InkBleedConfig.DEFAULT.paperGrainMix
-    var inkDilution: Float = InkBleedConfig.DEFAULT.inkDilution
-    var fiberFeathering: Float = InkBleedConfig.DEFAULT.fiberFeathering
-    var meniscusRim: Float = InkBleedConfig.DEFAULT.meniscusRim
-    var chromaHalo: Float = InkBleedConfig.DEFAULT.chromaHalo
-    var invertColors: Boolean = false
+    @Volatile var bleedRatio: Float = InkBleedConfig.DEFAULT.bleedRatio
+    @Volatile var bleedPower: Float = InkBleedConfig.DEFAULT.bleedPower
+    @Volatile var coreShiftRatio: Float = InkBleedConfig.DEFAULT.coreShiftRatio
+    @Volatile var bleedBaseOpacity: Float = InkBleedConfig.DEFAULT.bleedBaseOpacity
+    @Volatile var aaWidth: Float = InkBleedConfig.DEFAULT.aaWidth
+    @Volatile var paperGrainMix: Float = InkBleedConfig.DEFAULT.paperGrainMix
+    @Volatile var inkDilution: Float = InkBleedConfig.DEFAULT.inkDilution
+    @Volatile var fiberFeathering: Float = InkBleedConfig.DEFAULT.fiberFeathering
+    @Volatile var meniscusRim: Float = InkBleedConfig.DEFAULT.meniscusRim
+    @Volatile var chromaHalo: Float = InkBleedConfig.DEFAULT.chromaHalo
+    @Volatile var invertColors: Boolean = false
 
     private val locPosition = 0
     private val locSegStart = 1

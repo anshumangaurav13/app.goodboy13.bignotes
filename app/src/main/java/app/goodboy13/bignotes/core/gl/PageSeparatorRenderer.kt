@@ -123,14 +123,14 @@ class PageSeparatorRenderer {
         basePageWidth: Float,
         worldPageHeight: Float
     ) {
-        if (programId == 0 || vboId == 0 || worldPageHeight <= 50f) return
+        if (programId == 0 || vboId == 0 || worldPageHeight <= 50f || !visMinY.isFinite() || !visMaxY.isFinite()) return
 
         updateMesh(basePageWidth)
         if (vertexCount <= 0) return
 
-        val startPage = kotlin.math.floor(visMinY / worldPageHeight).toInt().coerceAtLeast(1)
-        val endPage = kotlin.math.ceil(visMaxY / worldPageHeight).toInt().coerceAtLeast(startPage)
-        if (endPage < startPage) return
+        val startPage = kotlin.math.floor((visMinY - 20f) / worldPageHeight).toInt().coerceAtLeast(1)
+        val endPage = kotlin.math.ceil((visMaxY + 20f) / worldPageHeight).toInt()
+        if (endPage < startPage || (endPage - startPage) > 256) return
 
         // Fast rejection: check if any line falls inside visible range
         var anyVisible = false

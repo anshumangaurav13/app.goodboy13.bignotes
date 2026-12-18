@@ -248,6 +248,7 @@ object StrokeTessellator {
     // a_color (4), a_tone (1), a_trims (4), a_nib (3)
     const val FLOATS_PER_VERTEX = 22
     const val STRIDE_BYTES = FLOATS_PER_VERTEX * 4
+    @Volatile
     var activeInkConfig: app.goodboy13.bignotes.core.model.InkBleedConfig = app.goodboy13.bignotes.core.model.InkBleedConfig.DEFAULT
 
     fun getStepDistance(baseWidth: Float, isInk: Boolean = false, isHighlighter: Boolean = false): Float {
@@ -524,7 +525,8 @@ object StrokeTessellator {
         baseWidth: Float,
         colorRgb: Long = tone.colorRgb,
         isInk: Boolean = tone.isInk,
-        isHighlighter: Boolean = false
+        isHighlighter: Boolean = false,
+        quadMarginRatio: Float = activeInkConfig.quadMarginRatio
     ): CachedStrokeMesh {
         if (points.isEmpty()) return CachedStrokeMesh(FloatArray(0), 0)
 
@@ -548,7 +550,7 @@ object StrokeTessellator {
                 colorRgb,
                 isInk,
                 isHighlighter,
-                activeInkConfig.quadMarginRatio
+                quadMarginRatio
             )
             if (nativeData != null && nativeData.isNotEmpty()) {
                 val vertexCount = nativeData.size / FLOATS_PER_VERTEX
@@ -575,7 +577,7 @@ object StrokeTessellator {
 
         val graphiteToneId = if (isHighlighter) 5.5f else if (isInk) 3.5f else getGraphiteDensity(colorRgb)
         val (r, g, b, baseAlpha) = resolveColor(tone, colorRgb, isInk = isInk, isHighlighter = isHighlighter)
-        val quadMargin = activeInkConfig.quadMarginRatio
+        val quadMargin = quadMarginRatio
 
         if (cleaned.size == 1) {
             val data = FloatArray(6 * FLOATS_PER_VERTEX)
@@ -640,7 +642,8 @@ object StrokeTessellator {
         colorRgb: Long = tone.colorRgb,
         isInk: Boolean = tone.isInk,
         isHighlighter: Boolean = false,
-        targetDirectByteBuffer: ByteBuffer? = null
+        targetDirectByteBuffer: ByteBuffer? = null,
+        quadMarginRatio: Float = activeInkConfig.quadMarginRatio
     ): TessellatedMesh {
         if (segmentCount <= 0) {
             val emptyBuffer = targetBuffer ?: ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -648,7 +651,7 @@ object StrokeTessellator {
             return TessellatedMesh(emptyBuffer, 0)
         }
 
-        val quadMargin = activeInkConfig.quadMarginRatio
+        val quadMargin = quadMarginRatio
         val totalVertices = segmentCount * 6
         val floatCount = totalVertices * FLOATS_PER_VERTEX
         val floatBuffer = if (targetBuffer != null && targetBuffer.capacity() >= floatCount) {
@@ -733,7 +736,8 @@ object StrokeTessellator {
         targetDirectByteBuffer: ByteBuffer?,
         colorRgb: Long = tone.colorRgb,
         isInk: Boolean = tone.isInk,
-        isHighlighter: Boolean = false
+        isHighlighter: Boolean = false,
+        quadMarginRatio: Float = activeInkConfig.quadMarginRatio
     ): TessellatedMesh {
         if (segmentCount <= 0) {
             targetBuffer.position(0)
@@ -741,7 +745,7 @@ object StrokeTessellator {
             return TessellatedMesh(targetBuffer, 0)
         }
 
-        val quadMargin = activeInkConfig.quadMarginRatio
+        val quadMargin = quadMarginRatio
         val maxFloats = segmentCount * 6 * FLOATS_PER_VERTEX
         if (NativeStrokeTessellator.isAvailable && targetDirectByteBuffer != null && targetDirectByteBuffer.isDirect && targetDirectByteBuffer.capacity() >= maxFloats * 4) {
             val verts = NativeStrokeTessellator.nativeTessellateRawSegmentsInRect(

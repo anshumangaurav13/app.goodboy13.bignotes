@@ -298,7 +298,8 @@ class GlPageRasterizer(
                     baseWidth = stroke.baseWidth,
                     colorRgb = (strokeColor.toLong() and 0xFFFFFFFFL),
                     isInk = stroke.isInk || stroke.tone.isInk,
-                    isHighlighter = stroke.isHighlighter
+                    isHighlighter = stroke.isHighlighter,
+                    quadMarginRatio = inkBleedConfig.quadMarginRatio
                 )
 
                 if (mesh.vertexCount > 0) {

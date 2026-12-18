@@ -30,7 +30,23 @@ data class FrontBufferPacket(
     val rawSegments: FloatArray? = null,
     val rawSegmentCount: Int = 0,
     val predictedSegments: FloatArray? = null,
-    val predictedSegmentCount: Int = 0
+    val predictedSegmentCount: Int = 0,
+    val tone: PencilTone? = null,
+    val colorRgb: Long? = null,
+    val baseWidth: Float? = null,
+    val isInk: Boolean? = null,
+    val isHighlighter: Boolean? = null
+)
+
+private data class CameraSnapshot(
+    val panX: Float,
+    val panY: Float,
+    val viewOffsetX: Float,
+    val viewOffsetY: Float,
+    val zoomScale: Float,
+    val pageScale: Float,
+    val rotationDegrees: Float,
+    val isFlippedHorizontal: Boolean
 )
 
 class SketchCanvasRenderer(
@@ -46,7 +62,11 @@ class SketchCanvasRenderer(
     private val pageSeparatorRenderer = PageSeparatorRenderer()
     private val gridRenderer = GridBackgroundRenderer()
     private val imageQuadRenderer = ImageQuadRenderer()
-    val images = mutableListOf<app.goodboy13.bignotes.core.model.CanvasImage>()
+    private val stateLock = Any()
+    @Volatile
+    private var imagesSnapshot: List<app.goodboy13.bignotes.core.model.CanvasImage> = emptyList()
+    val images: List<app.goodboy13.bignotes.core.model.CanvasImage>
+        get() = imagesSnapshot
 
     @Volatile
     var gridConfig: GridConfig = GridConfig()
@@ -75,12 +95,12 @@ class SketchCanvasRenderer(
             }
         }
 
-    var currentTone: PencilTone = PencilTone.SOFT
-    var currentColorRgb: Long = PencilTone.SOFT.colorRgb
-    var currentPaletteIndex: Int = 0
-    var currentBaseWidth: Float = 5.0f
-    var isCurrentInk: Boolean = false
-    var isCurrentHighlighter: Boolean = false
+    @Volatile var currentTone: PencilTone = PencilTone.SOFT
+    @Volatile var currentColorRgb: Long = PencilTone.SOFT.colorRgb
+    @Volatile var currentPaletteIndex: Int = 0
+    @Volatile var currentBaseWidth: Float = 5.0f
+    @Volatile var isCurrentInk: Boolean = false
+    @Volatile var isCurrentHighlighter: Boolean = false
 
     @Volatile
     var paperColor: PaperColor = PaperColor.PARCHMENT
@@ -177,7 +197,6 @@ class SketchCanvasRenderer(
             val marginChanged = field.quadMarginRatio != clamped.quadMarginRatio
             field = clamped
             StrokeTessellator.activeInkConfig = clamped
-            applyInkShaderParams()
             if (marginChanged) {
                 meshCache.clear()
                 penStore.markAllDirty()
@@ -185,18 +204,18 @@ class SketchCanvasRenderer(
             isFboDirty = true
         }
 
-    fun applyInkShaderParams() {
+    fun applyInkShaderParams(config: app.goodboy13.bignotes.core.model.InkBleedConfig = inkBleedConfig) {
         graphiteShader?.let { shader ->
-            shader.bleedRatio = inkBleedConfig.bleedRatio
-            shader.bleedPower = inkBleedConfig.bleedPower
-            shader.coreShiftRatio = inkBleedConfig.coreShiftRatio
-            shader.bleedBaseOpacity = inkBleedConfig.bleedBaseOpacity
-            shader.aaWidth = inkBleedConfig.aaWidth
-            shader.paperGrainMix = inkBleedConfig.paperGrainMix
-            shader.inkDilution = inkBleedConfig.inkDilution
-            shader.fiberFeathering = inkBleedConfig.fiberFeathering
-            shader.meniscusRim = inkBleedConfig.meniscusRim
-            shader.chromaHalo = inkBleedConfig.chromaHalo
+            shader.bleedRatio = config.bleedRatio
+            shader.bleedPower = config.bleedPower
+            shader.coreShiftRatio = config.coreShiftRatio
+            shader.bleedBaseOpacity = config.bleedBaseOpacity
+            shader.aaWidth = config.aaWidth
+            shader.paperGrainMix = config.paperGrainMix
+            shader.inkDilution = config.inkDilution
+            shader.fiberFeathering = config.fiberFeathering
+            shader.meniscusRim = config.meniscusRim
+            shader.chromaHalo = config.chromaHalo
         }
     }
 
@@ -232,11 +251,11 @@ class SketchCanvasRenderer(
     private val cornerOut = FloatArray(4)
     private val corners = FloatArray(8)
 
-    // Selection state & matrices (direct vector render for selected strokes)
-    private val selectedStrokeIds = mutableSetOf<String>()
-    private val selectedStrokes = mutableListOf<Stroke>()
-    var selectionDragDx: Float = 0f
-    var selectionDragDy: Float = 0f
+    // Selection state & matrices (immutable snapshots published for lock-free GL-thread reads)
+    @Volatile private var selectedStrokeIdsSnapshot: Set<String> = emptySet()
+    @Volatile private var selectedStrokesSnapshot: List<Stroke> = emptyList()
+    @Volatile var selectionDragDx: Float = 0f
+    @Volatile var selectionDragDy: Float = 0f
     private val selectionWorldToViewMatrix = FloatArray(16)
     private val selectionMvpMatrix = FloatArray(16)
 
@@ -267,7 +286,8 @@ class SketchCanvasRenderer(
             stroke.baseWidth,
             colorRgb = stroke.colorRgb,
             isInk = stroke.isInk,
-            isHighlighter = stroke.isHighlighter
+            isHighlighter = stroke.isHighlighter,
+            quadMarginRatio = inkBleedConfig.quadMarginRatio
         )
         meshCache[stroke.id] = SoftReference(created)
         return created
@@ -330,14 +350,18 @@ class SketchCanvasRenderer(
     }
 
     fun setSelectedStrokes(strokes: List<Stroke>) {
-        selectedStrokes.clear()
-        selectedStrokeIds.clear()
-        selectionDragDx = 0f
-        selectionDragDy = 0f
-        if (strokes.isNotEmpty()) {
-            selectedStrokes.addAll(strokes)
-            selectedStrokeIds.addAll(strokes.map { it.id })
-            for (s in strokes) getOrCreateMesh(s)
+        synchronized(stateLock) {
+            selectionDragDx = 0f
+            selectionDragDy = 0f
+            if (strokes.isNotEmpty()) {
+                val copy = strokes.toList()
+                selectedStrokesSnapshot = copy
+                selectedStrokeIdsSnapshot = copy.mapTo(HashSet()) { it.id }
+                for (s in copy) getOrCreateMesh(s)
+            } else {
+                selectedStrokesSnapshot = emptyList()
+                selectedStrokeIdsSnapshot = emptySet()
+            }
         }
         isFboDirty = true
     }
@@ -348,21 +372,29 @@ class SketchCanvasRenderer(
     }
 
     fun clearSelection() {
-        if (selectedStrokes.isNotEmpty() || selectedStrokeIds.isNotEmpty() || selectionDragDx != 0f || selectionDragDy != 0f) {
-            selectedStrokes.clear()
-            selectedStrokeIds.clear()
-            selectionDragDx = 0f
-            selectionDragDy = 0f
-            isFboDirty = true
+        val changed = synchronized(stateLock) {
+            if (selectedStrokesSnapshot.isNotEmpty() || selectedStrokeIdsSnapshot.isNotEmpty() || selectionDragDx != 0f || selectionDragDy != 0f) {
+                selectedStrokesSnapshot = emptyList()
+                selectedStrokeIdsSnapshot = emptySet()
+                selectionDragDx = 0f
+                selectionDragDy = 0f
+                true
+            } else {
+                false
+            }
         }
+        if (changed) isFboDirty = true
     }
 
     fun removeStrokes(strokeIds: Set<String>) {
         highlighterStore.removeStrokes(strokeIds, ::getOrCreateMesh)
         pencilStore.removeStrokes(strokeIds, ::getOrCreateMesh)
         penStore.removeStrokes(strokeIds, ::getOrCreateMesh)
-        selectedStrokes.removeAll { it.id in strokeIds }
-        selectedStrokeIds.removeAll(strokeIds)
+        synchronized(stateLock) {
+            val remaining = selectedStrokesSnapshot.filter { it.id !in strokeIds }
+            selectedStrokesSnapshot = remaining
+            selectedStrokeIdsSnapshot = remaining.mapTo(HashSet()) { it.id }
+        }
         strokeIds.forEach { meshCache.remove(it) }
         isFboDirty = true
     }
@@ -377,8 +409,11 @@ class SketchCanvasRenderer(
         if (highlighters.isNotEmpty()) highlighterStore.appendStrokes(highlighters, ::getOrCreateMesh)
         if (pencils.isNotEmpty()) pencilStore.appendStrokes(pencils, ::getOrCreateMesh)
         if (pens.isNotEmpty()) penStore.appendStrokes(pens, ::getOrCreateMesh)
-        selectedStrokes.removeAll { it.id in removedIds }
-        selectedStrokeIds.removeAll(removedIds)
+        synchronized(stateLock) {
+            val remaining = selectedStrokesSnapshot.filter { it.id !in removedIds }
+            selectedStrokesSnapshot = remaining
+            selectedStrokeIdsSnapshot = remaining.mapTo(HashSet()) { it.id }
+        }
         removedIds.forEach { meshCache.remove(it) }
         isFboDirty = true
     }
@@ -387,37 +422,49 @@ class SketchCanvasRenderer(
         highlighterStore.clear()
         pencilStore.clear()
         penStore.clear()
-        images.clear()
-        selectedStrokes.clear()
-        selectedStrokeIds.clear()
-        selectionDragDx = 0f
-        selectionDragDy = 0f
+        synchronized(stateLock) {
+            imagesSnapshot = emptyList()
+            selectedStrokesSnapshot = emptyList()
+            selectedStrokeIdsSnapshot = emptySet()
+            selectionDragDx = 0f
+            selectionDragDy = 0f
+        }
         meshCache.clear()
         isFboDirty = true
     }
 
     fun setImages(newImages: List<app.goodboy13.bignotes.core.model.CanvasImage>) {
-        images.clear()
-        images.addAll(newImages)
+        synchronized(stateLock) {
+            imagesSnapshot = newImages.toList()
+        }
         isFboDirty = true
     }
 
     fun addImage(image: app.goodboy13.bignotes.core.model.CanvasImage) {
-        images.add(image)
+        synchronized(stateLock) {
+            imagesSnapshot = imagesSnapshot + image
+        }
         isFboDirty = true
     }
 
     fun removeImage(imageId: String) {
-        images.removeAll { it.id == imageId }
+        synchronized(stateLock) {
+            imagesSnapshot = imagesSnapshot.filter { it.id != imageId }
+        }
         isFboDirty = true
     }
 
     fun updateImage(image: app.goodboy13.bignotes.core.model.CanvasImage) {
-        val idx = images.indexOfFirst { it.id == image.id }
-        if (idx >= 0) {
-            images[idx] = image
-            isFboDirty = true
+        val updated = synchronized(stateLock) {
+            val idx = imagesSnapshot.indexOfFirst { it.id == image.id }
+            if (idx >= 0) {
+                imagesSnapshot = imagesSnapshot.toMutableList().apply { this[idx] = image }
+                true
+            } else {
+                false
+            }
         }
+        if (updated) isFboDirty = true
     }
 
     private fun getFrontBuffer(vertexCount: Int): FloatBuffer {
@@ -596,8 +643,10 @@ class SketchCanvasRenderer(
         }
 
         // 3.6 Render inserted images directly on paper, beneath strokes
-        if (images.isNotEmpty()) {
-            val visibleImages = images.filter { img ->
+        val imgsSnap = imagesSnapshot
+        val selIdsSnap = selectedStrokeIdsSnapshot
+        if (imgsSnap.isNotEmpty()) {
+            val visibleImages = imgsSnap.filter { img ->
                 val halfW = img.width * 0.5f
                 val halfH = img.height * 0.5f
                 img.centerX + halfW >= visMinX && img.centerX - halfW <= visMaxX &&
@@ -606,9 +655,11 @@ class SketchCanvasRenderer(
             imageQuadRenderer.render(visibleImages, mvpMatrix, context)
         }
 
+        val inkCfg = inkBleedConfig
+        val darkMode = isDarkMode
         GLES30.glEnable(GLES30.GL_BLEND)
-        applyInkShaderParams()
-        shader.invertColors = isDarkMode
+        applyInkShaderParams(inkCfg)
+        shader.invertColors = darkMode
         shader.use(mvpMatrix, noiseTextureId)
 
         // 4. Render visible highlighters FIRST (behind everything)
@@ -616,7 +667,7 @@ class SketchCanvasRenderer(
         highlighterStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
 
@@ -625,12 +676,12 @@ class SketchCanvasRenderer(
         pencilStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
 
         // 4.2. Render visible fountain pen strokes (subtractive multiply for real wet ink)
-        if (isDarkMode) {
+        if (darkMode) {
             GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         } else {
             GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
@@ -638,7 +689,7 @@ class SketchCanvasRenderer(
         penStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
     }
@@ -703,9 +754,17 @@ class SketchCanvasRenderer(
 
         val shader = graphiteShader ?: return
 
+        val pktTone = param.tone ?: currentTone
+        val pktColorRgb = param.colorRgb ?: currentColorRgb
+        val pktBaseWidth = param.baseWidth ?: currentBaseWidth
+        val pktIsInk = param.isInk ?: isCurrentInk
+        val pktIsHighlighter = param.isHighlighter ?: isCurrentHighlighter
+        val inkCfg = inkBleedConfig
+        val darkMode = isDarkMode
+
         GLES30.glEnable(GLES30.GL_BLEND)
-        if (isCurrentInk) {
-            if (isDarkMode) {
+        if (pktIsInk) {
+            if (darkMode) {
                 GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
             } else {
                 GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
@@ -714,8 +773,8 @@ class SketchCanvasRenderer(
             GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         }
 
-        applyInkShaderParams()
-        shader.invertColors = isDarkMode
+        applyInkShaderParams(inkCfg)
+        shader.invertColors = darkMode
         shader.use(frontBufferMvpMatrix, noiseTextureId)
 
         if (hasRawSegments) {
@@ -726,13 +785,14 @@ class SketchCanvasRenderer(
             val mesh = StrokeTessellator.tessellateRawSegments(
                 segs,
                 count,
-                currentTone,
-                currentBaseWidth,
+                pktTone,
+                pktBaseWidth,
                 targetBuf,
-                colorRgb = currentColorRgb,
-                isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter,
-                targetDirectByteBuffer = frontBufferDirectByteBuffer
+                colorRgb = pktColorRgb,
+                isInk = pktIsInk,
+                isHighlighter = pktIsHighlighter,
+                targetDirectByteBuffer = frontBufferDirectByteBuffer,
+                quadMarginRatio = inkCfg.quadMarginRatio
             )
             shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
         } else if (hasRawDabs) {
@@ -740,24 +800,24 @@ class SketchCanvasRenderer(
             val mesh = StrokeTessellator.tessellateRawDabs(
                 param.rawDabs!!,
                 param.rawDabCount,
-                currentTone,
-                currentBaseWidth,
+                pktTone,
+                pktBaseWidth,
                 targetBuf,
-                colorRgb = currentColorRgb,
-                isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter
+                colorRgb = pktColorRgb,
+                isInk = pktIsInk,
+                isHighlighter = pktIsHighlighter
             )
             shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
         } else if (hasListDabs) {
             val targetBuf = getFrontBuffer(param.dabs.size * 6)
             val mesh = StrokeTessellator.tessellateDabs(
                 param.dabs,
-                currentTone,
-                currentBaseWidth,
+                pktTone,
+                pktBaseWidth,
                 targetBuf,
-                colorRgb = currentColorRgb,
-                isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter
+                colorRgb = pktColorRgb,
+                isInk = pktIsInk,
+                isHighlighter = pktIsHighlighter
             )
             shader.renderMesh(mesh.vertexBuffer, mesh.vertexCount)
         }
@@ -770,13 +830,14 @@ class SketchCanvasRenderer(
             val predMesh = StrokeTessellator.tessellateRawSegments(
                 predSegs,
                 predCount,
-                currentTone,
-                currentBaseWidth,
+                pktTone,
+                pktBaseWidth,
                 predBuf,
-                colorRgb = currentColorRgb,
-                isInk = isCurrentInk,
-                isHighlighter = isCurrentHighlighter,
-                targetDirectByteBuffer = frontBufferDirectByteBuffer
+                colorRgb = pktColorRgb,
+                isInk = pktIsInk,
+                isHighlighter = pktIsHighlighter,
+                targetDirectByteBuffer = frontBufferDirectByteBuffer,
+                quadMarginRatio = inkCfg.quadMarginRatio
             )
             shader.renderMesh(predMesh.vertexBuffer, predMesh.vertexCount)
         }
@@ -950,7 +1011,8 @@ class SketchCanvasRenderer(
         }
 
         // 5. Render lasso-selected strokes directly with real-time translation offset
-        if (selectedStrokes.isNotEmpty()) {
+        val selStrokesSnap = selectedStrokesSnapshot
+        if (selStrokesSnap.isNotEmpty()) {
             computeWorldToViewMatrix(
                 selectionWorldToViewMatrix,
                 width.toFloat(),
@@ -959,12 +1021,16 @@ class SketchCanvasRenderer(
                 worldOffsetY = selectionDragDy
             )
             Matrix.multiplyMM(selectionMvpMatrix, 0, screenProjectionMatrix, 0, selectionWorldToViewMatrix, 0)
-            applyInkShaderParams()
-            shader.invertColors = isDarkMode
+            val inkCfg = inkBleedConfig
+            val darkMode = isDarkMode
+            // BlitShader.blit(..., enableBlend = false) disables GL_BLEND; re-enable before selected strokes
+            GLES30.glEnable(GLES30.GL_BLEND)
+            applyInkShaderParams(inkCfg)
+            shader.invertColors = darkMode
             shader.use(selectionMvpMatrix, noiseTextureId)
-            val selHighlighters = selectedStrokes.filter { it.isHighlighter }
-            val selPencils = selectedStrokes.filter { !it.isHighlighter && !it.isInk }
-            val selPens = selectedStrokes.filter { !it.isHighlighter && it.isInk }
+            val selHighlighters = selStrokesSnap.filter { it.isHighlighter }
+            val selPencils = selStrokesSnap.filter { !it.isHighlighter && !it.isInk }
+            val selPens = selStrokesSnap.filter { !it.isHighlighter && it.isInk }
             if (selHighlighters.isNotEmpty()) {
                 GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
                 highlighterStore.renderStrokesDirect(shader, selHighlighters, ::getOrCreateMesh)
@@ -974,7 +1040,7 @@ class SketchCanvasRenderer(
                 pencilStore.renderStrokesDirect(shader, selPencils, ::getOrCreateMesh)
             }
             if (selPens.isNotEmpty()) {
-                if (isDarkMode) {
+                if (darkMode) {
                     GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
                 } else {
                     GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
@@ -1123,8 +1189,18 @@ class SketchCanvasRenderer(
         val fbo = committedFbo ?: return
         val shader = graphiteShader ?: return
 
-        // Capture generation BEFORE reading stroke stores so concurrent UI commits invalidate this render cleanly
+        // Capture generation and immutable camera snapshot BEFORE rendering so concurrent UI updates cannot tear FBO metadata
         val renderStartGen = sceneGeneration.get()
+        val cam = CameraSnapshot(
+            panX = panX,
+            panY = panY,
+            viewOffsetX = viewOffsetX,
+            viewOffsetY = viewOffsetY,
+            zoomScale = zoomScale,
+            pageScale = pageScale,
+            rotationDegrees = rotationDegrees,
+            isFlippedHorizontal = isFlippedHorizontal
+        )
 
         val offsetX = (fbo.width - width) * 0.5f
         val offsetY = (fbo.height - height) * 0.5f
@@ -1143,7 +1219,7 @@ class SketchCanvasRenderer(
         computeWorldToViewMatrix(
             fboWorldToViewMatrix,
             width.toFloat(),
-            panX, panY, zoomScale, rotationDegrees, isFlippedHorizontal
+            cam.panX, cam.panY, cam.zoomScale, cam.rotationDegrees, cam.isFlippedHorizontal
         )
 
         Matrix.multiplyMM(fboMvpMatrix, 0, fboOrthoMatrix, 0, fboWorldToViewMatrix, 0)
@@ -1217,8 +1293,10 @@ class SketchCanvasRenderer(
         }
 
         // Render inserted images directly on paper, beneath strokes
-        if (images.isNotEmpty()) {
-            val visibleImages = images.filter { img ->
+        val imgsSnap = imagesSnapshot
+        val selIdsSnap = selectedStrokeIdsSnapshot
+        if (imgsSnap.isNotEmpty()) {
+            val visibleImages = imgsSnap.filter { img ->
                 val halfW = img.width * 0.5f
                 val halfH = img.height * 0.5f
                 img.centerX + halfW >= visMinX && img.centerX - halfW <= visMaxX &&
@@ -1227,10 +1305,12 @@ class SketchCanvasRenderer(
             imageQuadRenderer.render(visibleImages, fboMvpMatrix, context)
         }
 
+        val inkCfg = inkBleedConfig
+        val darkMode = isDarkMode
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        applyInkShaderParams()
-        shader.invertColors = isDarkMode
+        applyInkShaderParams(inkCfg)
+        shader.invertColors = darkMode
         shader.use(fboMvpMatrix, noiseTextureId)
 
 
@@ -1239,7 +1319,7 @@ class SketchCanvasRenderer(
         highlighterStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
         // Render visible graphite pencil strokes (standard alpha blending, NO subtractive multiply!)
@@ -1247,11 +1327,11 @@ class SketchCanvasRenderer(
         pencilStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
         // Render visible fountain pen strokes with subtractive multiply
-        if (isDarkMode) {
+        if (darkMode) {
             GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         } else {
             GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
@@ -1259,20 +1339,20 @@ class SketchCanvasRenderer(
         penStore.renderVisibleChunks(
             shader,
             visMinX, visMinY, visMaxX, visMaxY,
-            selectedStrokeIds,
+            selIdsSnap,
             ::getOrCreateMesh
         )
 
         fbo.unbind()
 
-        fboPanX = panX
-        fboPanY = panY
-        fboViewOffsetX = viewOffsetX
-        fboViewOffsetY = viewOffsetY
-        fboZoom = zoomScale
-        fboPageScale = pageScale
-        fboRotation = rotationDegrees
-        fboFlipped = isFlippedHorizontal
+        fboPanX = cam.panX
+        fboPanY = cam.panY
+        fboViewOffsetX = cam.viewOffsetX
+        fboViewOffsetY = cam.viewOffsetY
+        fboZoom = cam.zoomScale
+        fboPageScale = cam.pageScale
+        fboRotation = cam.rotationDegrees
+        fboFlipped = cam.isFlippedHorizontal
         fboRenderedWidth = width
         fboRenderedHeight = height
         fboRenderedGeneration = renderStartGen
@@ -1415,21 +1495,25 @@ class SketchCanvasRenderer(
     }
 
     fun cleanup() {
-        graphiteShader?.cleanup()
-        graphiteShader = null
-        blitShader?.cleanup()
-        blitShader = null
-        committedFbo?.cleanup()
-        committedFbo = null
-        pageSeparatorRenderer.cleanup()
-        if (noiseTextureId != 0) {
-            GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
-            noiseTextureId = 0
+        val curCtx = android.opengl.EGL14.eglGetCurrentContext()
+        val hasContext = curCtx != null && curCtx != android.opengl.EGL14.EGL_NO_CONTEXT
+        if (hasContext) {
+            graphiteShader?.cleanup()
+            blitShader?.cleanup()
+            committedFbo?.cleanup()
+            pageSeparatorRenderer.cleanup()
+            if (noiseTextureId != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(noiseTextureId), 0)
+            }
+            highlighterStore.cleanup()
+            pencilStore.cleanup()
+            penStore.cleanup()
+            imageQuadRenderer.releaseTextures()
         }
-        highlighterStore.cleanup()
-        pencilStore.cleanup()
-        penStore.cleanup()
-        imageQuadRenderer.releaseTextures()
+        graphiteShader = null
+        blitShader = null
+        committedFbo = null
+        noiseTextureId = 0
         frontBufferDirectByteBuffer = null
         frontBufferFloatBuffer = null
         meshCache.clear()
