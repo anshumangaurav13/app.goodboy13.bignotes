@@ -58,16 +58,16 @@ object BigNoteBinaryFormat {
     private const val VERSION_V4_DEFLATED: Byte = 4
     private const val VERSION_V5_DEFLATED: Byte = 5
     private const val VERSION_V6_DEFLATED: Byte = 6
-    private const val V1_QUANTIZE_SCALE = 20.0f
+    internal const val V1_QUANTIZE_SCALE = 20.0f
     private const val TWO_PI = (Math.PI * 2.0).toFloat()
 
-    private fun encodeOrientByte(orientRad: Float): Int {
+    internal fun encodeOrientByte(orientRad: Float): Int {
         var norm = (orientRad / TWO_PI + 0.5f) % 1.0f
         if (norm < 0f) norm += 1.0f
         return (norm * 255f).roundToInt().coerceIn(0, 255)
     }
 
-    private fun decodeOrientByte(b: Int): Float {
+    internal fun decodeOrientByte(b: Int): Float {
         val norm = (b and 0xFF) / 255.0f
         return (norm - 0.5f) * TWO_PI
     }
@@ -537,13 +537,13 @@ object BigNoteBinaryFormat {
         )
     }
 
-    private const val MAX_COMPRESSED_BYTES = 32 * 1024 * 1024
-    private const val MAX_INFLATED_BYTES = 64L * 1024L * 1024L
-    private const val MAX_STROKES = 500_000
-    private const val MAX_POINTS_PER_STROKE = 2_000_000
-    private const val MAX_TOTAL_POINTS = 10_000_000L
-    private const val MAX_IMAGES = 10_000
-    private const val MAX_TEXT_BLOCKS = 100_000
+    internal const val MAX_COMPRESSED_BYTES = 32 * 1024 * 1024
+    internal const val MAX_INFLATED_BYTES = 64L * 1024L * 1024L
+    internal const val MAX_STROKES = 500_000
+    internal const val MAX_POINTS_PER_STROKE = 2_000_000
+    internal const val MAX_TOTAL_POINTS = 10_000_000L
+    internal const val MAX_IMAGES = 10_000
+    internal const val MAX_TEXT_BLOCKS = 100_000
 
     private fun decompressStrokesNative(compressedBytes: ByteArray, version: Int): ArrayList<Stroke>? {
         if (!NativeStrokeTessellator.isAvailable) return null

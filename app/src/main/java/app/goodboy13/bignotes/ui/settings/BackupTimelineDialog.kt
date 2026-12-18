@@ -65,6 +65,7 @@ fun BackupTimelineDialog(
     // Prune & Delete state
     var isPruning by remember { mutableStateOf(false) }
     var pruneFeedback by remember { mutableStateOf<String?>(null) }
+    var hasLegacyBackups by remember { mutableStateOf(false) }
     var showPruneMenu by remember { mutableStateOf(false) }
     var pendingPruneConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPruneConfirmMessage by remember { mutableStateOf<String?>(null) }
@@ -75,9 +76,11 @@ fun BackupTimelineDialog(
         coroutineScope.launch(Dispatchers.IO) {
             val result = block()
             val list = BackupManager.getTimeline(context, treeUri)
+            val legacy = BackupManager.hasLegacySnapshots(context, treeUri)
             withContext(Dispatchers.Main) {
                 isPruning = false
                 timelineSnapshots = list
+                hasLegacyBackups = legacy
                 pruneFeedback = result.message
                 if (selectedSnapshotId != null && list.none { it.id == selectedSnapshotId }) {
                     selectedSnapshotId = null
@@ -87,13 +90,30 @@ fun BackupTimelineDialog(
         }
     }
 
+    fun executeMigration() {
+        isPruning = true
+        coroutineScope.launch(Dispatchers.IO) {
+            val result = BackupManager.migrateLegacySnapshots(context, treeUri)
+            val list = BackupManager.getTimeline(context, treeUri)
+            val legacy = BackupManager.hasLegacySnapshots(context, treeUri)
+            withContext(Dispatchers.Main) {
+                isPruning = false
+                timelineSnapshots = list
+                hasLegacyBackups = legacy
+                pruneFeedback = result.message
+            }
+        }
+    }
+
     // Load timeline on open
     LaunchedEffect(treeUri) {
         isLoadingTimeline = true
         withContext(Dispatchers.IO) {
             val list = BackupManager.getTimeline(context, treeUri)
+            val legacy = BackupManager.hasLegacySnapshots(context, treeUri)
             withContext(Dispatchers.Main) {
                 timelineSnapshots = list
+                hasLegacyBackups = legacy
                 isLoadingTimeline = false
             }
         }
@@ -177,7 +197,7 @@ fun BackupTimelineDialog(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (selectedSnapshotId == null && timelineSnapshots.size > 1) {
+                        if (selectedSnapshotId == null && (timelineSnapshots.size > 1 || hasLegacyBackups)) {
                             Box {
                                 OutlinedButton(
                                     onClick = { showPruneMenu = true },
@@ -202,6 +222,26 @@ fun BackupTimelineDialog(
                                     expanded = showPruneMenu,
                                     onDismissRequest = { showPruneMenu = false }
                                 ) {
+                                    if (hasLegacyBackups) {
+                                        DropdownMenuItem(
+                                            text = { Text("Upgrade legacy backups to incremental v2") },
+                                            onClick = {
+                                                showPruneMenu = false
+                                                pendingPruneConfirmMessage = "Convert legacy whole-file snapshots into deduplicated incremental v2 chunks and remove redundant blobs?"
+                                                pendingPruneConfirmAction = { executeMigration() }
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Smart retention (keep manual + recent)") },
+                                        onClick = {
+                                            showPruneMenu = false
+                                            pendingPruneConfirmMessage = "Keep all manual backups, the 10 latest auto backups, 1/day for 14 days, and 1/week for 8 weeks? Older auto backups and unreferenced chunks will be removed."
+                                            pendingPruneConfirmAction = {
+                                                executePrune { BackupManager.applySmartRetention(context, treeUri) }
+                                            }
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Keep latest 5 snapshots (prune older)") },
                                         onClick = {

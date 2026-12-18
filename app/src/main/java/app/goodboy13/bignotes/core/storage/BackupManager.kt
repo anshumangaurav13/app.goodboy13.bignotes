@@ -3,13 +3,16 @@ package app.goodboy13.bignotes.core.storage
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import app.goodboy13.bignotes.core.model.Stroke
 import app.goodboy13.bignotes.ui.model.FolderItem
 import app.goodboy13.bignotes.ui.model.NoteItem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.CRC32
 
 data class SnapshotNoteEntry(
@@ -19,7 +22,8 @@ data class SnapshotNoteEntry(
     val createdAt: Long,
     val updatedAt: Long,
     val previewText: String = "",
-    val blobId: String
+    val blobId: String = "",
+    val recipeBlobId: String = ""
 )
 
 data class SnapshotMediaEntry(
@@ -34,8 +38,14 @@ data class SnapshotManifest(
     val trigger: String, // e.g. "Manual Backup", "Auto (App Minimized)"
     val folders: List<FolderItem>,
     val notes: List<SnapshotNoteEntry>,
-    val media: List<SnapshotMediaEntry> = emptyList()
-)
+    val media: List<SnapshotMediaEntry> = emptyList(),
+    val version: Int = SnapshotManifest.VERSION_V1
+) {
+    companion object {
+        const val VERSION_V1 = 1
+        const val VERSION_V2 = 2
+    }
+}
 
 data class TimelineSnapshotSummary(
     val id: String,
@@ -48,7 +58,7 @@ data class TimelineSnapshotSummary(
 )
 
 data class TimelineIndex(
-    val version: Int = 1,
+    val version: Int = 2,
     val lastUpdated: Long,
     val snapshots: List<TimelineSnapshotSummary>
 )
@@ -58,6 +68,7 @@ data class BackupResult(
     val snapshotId: String? = null,
     val notesBackedUp: Int = 0,
     val newBlobsWritten: Int = 0,
+    val autoPrunedCount: Int = 0,
     val message: String,
     val error: String? = null
 )
@@ -89,6 +100,15 @@ data class PruneResult(
     val error: String? = null
 )
 
+data class MigrationResult(
+    val success: Boolean,
+    val migratedSnapshotsCount: Int = 0,
+    val newObjectsWritten: Int = 0,
+    val deletedLegacyBlobsCount: Int = 0,
+    val message: String,
+    val error: String? = null
+)
+
 object BackupManager {
     const val TIMELINE_INDEX_FILE = "timeline.json"
     const val SNAPSHOTS_DIR = "snapshots"
@@ -97,6 +117,22 @@ object BackupManager {
     private const val MIME_BINARY = "application/octet-stream"
     private const val MIME_JSON = "application/json"
     private val backupLock = Any()
+
+    private data class CachedNoteBackup(
+        val fileSize: Long,
+        val lastModified: Long,
+        val entry: SnapshotNoteEntry,
+        val strokeChunks: List<String>,
+        val mediaRefs: List<SnapshotMediaEntry>
+    )
+
+    private val noteBackupCache = ConcurrentHashMap<String, CachedNoteBackup>()
+
+    private data class ValidatedNote(
+        val entry: SnapshotNoteEntry,
+        val serializedBytes: ByteArray,
+        val document: BigNoteDocument
+    )
 
     private fun extractExpectedCrc(blobId: String, prefix: String, suffix: String): String? {
         if (!blobId.startsWith(prefix) || !blobId.endsWith(suffix)) return null
@@ -121,26 +157,50 @@ object BackupManager {
         }
     }
 
-    private fun writeTimelineSaf(context: Context, rootDoc: DocumentFile, jsonStr: String): Boolean {
-        val bytes = jsonStr.toByteArray(Charsets.UTF_8)
-        val existing = rootDoc.findFile(TIMELINE_INDEX_FILE)
-        val tmpName = "$TIMELINE_INDEX_FILE.tmp"
-        rootDoc.findFile(tmpName)?.delete()
+    private fun copyFileToSaf(context: Context, source: File, doc: DocumentFile): Boolean {
+        return try {
+            val out = try {
+                context.contentResolver.openOutputStream(doc.uri, "wt")
+            } catch (_: Exception) {
+                context.contentResolver.openOutputStream(doc.uri, "w")
+            } ?: return false
+            out.use { output ->
+                source.inputStream().use { input ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+                output.flush()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-        val tmpDoc = rootDoc.createFile(MIME_JSON, tmpName)
+    private fun writeSafFileAtomically(
+        context: Context,
+        parentDir: DocumentFile,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Boolean {
+        val existing = parentDir.findFile(fileName)
+        val tmpName = "$fileName.tmp"
+        parentDir.findFile(tmpName)?.delete()
+
+        val tmpDoc = parentDir.createFile(mimeType, tmpName)
         if (tmpDoc != null && writeSafBytes(context, tmpDoc, bytes)) {
             if (existing != null) {
-                val backupName = "$TIMELINE_INDEX_FILE.bak"
-                rootDoc.findFile(backupName)?.delete()
+                val backupName = "$fileName.bak"
+                parentDir.findFile(backupName)?.delete()
                 val renamedOld = existing.renameTo(backupName)
-                if (tmpDoc.renameTo(TIMELINE_INDEX_FILE)) {
-                    if (renamedOld) rootDoc.findFile(backupName)?.delete()
+                if (tmpDoc.renameTo(fileName)) {
+                    if (renamedOld) parentDir.findFile(backupName)?.delete()
                     return true
                 }
                 if (renamedOld) {
-                    existing.renameTo(TIMELINE_INDEX_FILE)
+                    existing.renameTo(fileName)
                 }
-            } else if (tmpDoc.renameTo(TIMELINE_INDEX_FILE)) {
+            } else if (tmpDoc.renameTo(fileName)) {
                 return true
             }
             tmpDoc.delete()
@@ -149,15 +209,74 @@ object BackupManager {
         }
 
         // Fallback for SAF providers that reject renameTo()
-        val target = existing ?: rootDoc.createFile(MIME_JSON, TIMELINE_INDEX_FILE) ?: return false
+        val target = existing ?: parentDir.createFile(mimeType, fileName) ?: return false
         return writeSafBytes(context, target, bytes)
+    }
+
+    private fun writeObjectIfAbsent(
+        context: Context,
+        objectsDir: DocumentFile,
+        existingBlobs: MutableMap<String, DocumentFile>,
+        blobId: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Boolean? {
+        val existing = existingBlobs[blobId]
+        if (existing != null && existing.length() > 0L) {
+            return false // already present, no write needed
+        }
+        existing?.delete()
+        val newDoc = objectsDir.createFile(mimeType, blobId) ?: return null
+        if (!writeSafBytes(context, newDoc, bytes)) {
+            newDoc.delete()
+            return null
+        }
+        existingBlobs[blobId] = newDoc
+        return true
+    }
+
+    private fun writeObjectFileIfAbsent(
+        context: Context,
+        objectsDir: DocumentFile,
+        existingBlobs: MutableMap<String, DocumentFile>,
+        blobId: String,
+        sourceFile: File
+    ): Boolean? {
+        val existing = existingBlobs[blobId]
+        if (existing != null && existing.length() > 0L) {
+            return false
+        }
+        existing?.delete()
+        val newDoc = objectsDir.createFile(MIME_BINARY, blobId) ?: return null
+        if (!copyFileToSaf(context, sourceFile, newDoc)) {
+            newDoc.delete()
+            return null
+        }
+        existingBlobs[blobId] = newDoc
+        return true
+    }
+
+    private fun readSafBytes(context: Context, doc: DocumentFile): ByteArray? {
+        return try {
+            context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readSafText(context: Context, doc: DocumentFile): String? {
+        return try {
+            context.contentResolver.openInputStream(doc.uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun formatTimestamp(epochMillis: Long): String {
         return try {
             val sdf = SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.getDefault())
             sdf.format(Date(epochMillis))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "Unknown date"
         }
     }
@@ -177,7 +296,7 @@ object BackupManager {
             val path = treeUri.path ?: return "Backup Folder"
             val lastPart = path.substringAfterLast(':').substringAfterLast('/')
             if (lastPart.isNotBlank()) lastPart else "Backup Folder"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "Backup Folder"
         }
     }
@@ -206,7 +325,7 @@ object BackupManager {
             array.put(obj)
         }
         root.put("snapshots", array)
-        return root.toString(2)
+        return root.toString()
     }
 
     fun deserializeTimelineIndex(jsonStr: String): TimelineIndex? {
@@ -240,6 +359,7 @@ object BackupManager {
 
     fun serializeSnapshot(manifest: SnapshotManifest): String {
         val root = JSONObject()
+        root.put("version", manifest.version)
         root.put("id", manifest.id)
         root.put("timestamp", manifest.timestamp)
         root.put("formattedDate", manifest.formattedDate)
@@ -263,7 +383,8 @@ object BackupManager {
             obj.put("createdAt", n.createdAt)
             obj.put("updatedAt", n.updatedAt)
             obj.put("previewText", n.previewText)
-            obj.put("blobId", n.blobId)
+            if (n.blobId.isNotBlank()) obj.put("blobId", n.blobId)
+            if (n.recipeBlobId.isNotBlank()) obj.put("recipeBlobId", n.recipeBlobId)
             notesArray.put(obj)
         }
         root.put("notes", notesArray)
@@ -277,13 +398,14 @@ object BackupManager {
         }
         root.put("media", mediaArray)
 
-        return root.toString(2)
+        return root.toString()
     }
 
     fun deserializeSnapshot(jsonStr: String): SnapshotManifest? {
         return try {
             val root = JSONObject(jsonStr)
             val id = root.getString("id")
+            val version = root.optInt("version", SnapshotManifest.VERSION_V1)
             val timestamp = root.optLong("timestamp", System.currentTimeMillis())
             val formattedDate = root.optString("formattedDate", formatTimestamp(timestamp))
             val trigger = root.optString("trigger", "Manual Backup")
@@ -308,15 +430,19 @@ object BackupManager {
             if (notesArray != null) {
                 for (i in 0 until notesArray.length()) {
                     val obj = notesArray.getJSONObject(i)
+                    val noteId = obj.getString("id")
+                    val recipeBlobId = obj.optString("recipeBlobId", "")
+                    val defaultBlob = if (recipeBlobId.isNotBlank()) "" else "$noteId.bignote"
                     notesList.add(
                         SnapshotNoteEntry(
-                            id = obj.getString("id"),
+                            id = noteId,
                             folderId = obj.optString("folderId", "folder_main"),
                             title = obj.optString("title", "Untitled Note"),
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                             previewText = obj.optString("previewText", ""),
-                            blobId = obj.optString("blobId", "${obj.getString("id")}.bignote")
+                            blobId = obj.optString("blobId", defaultBlob),
+                            recipeBlobId = recipeBlobId
                         )
                     )
                 }
@@ -342,12 +468,131 @@ object BackupManager {
                 trigger = trigger,
                 folders = foldersList,
                 notes = notesList,
-                media = mediaList
+                media = mediaList,
+                version = version
             )
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
+    }
+
+    private data class StoredNoteResult(
+        val entry: SnapshotNoteEntry,
+        val strokeChunks: List<String>,
+        val mediaRefs: List<SnapshotMediaEntry>,
+        val writtenObjectsCount: Int
+    )
+
+    private fun storeNoteAsV2Recipe(
+        context: Context,
+        objectsDir: DocumentFile,
+        existingBlobs: MutableMap<String, DocumentFile>,
+        parsedDoc: BigNoteDocument,
+        fallbackEntry: SnapshotNoteEntry,
+        storageManager: NoteStorageManager?,
+        mediaLookup: (String) -> ByteArray?
+    ): StoredNoteResult? {
+        val chunkPartitions = SnapshotChunkCodec.partitionStrokes(parsedDoc.strokes)
+        val chunkBlobIds = ArrayList<String>(chunkPartitions.size)
+        var writtenCount = 0
+
+        for (partition in chunkPartitions) {
+            val encoded = SnapshotChunkCodec.encodeStrokeChunk(partition)
+            val wrote = writeObjectIfAbsent(
+                context = context,
+                objectsDir = objectsDir,
+                existingBlobs = existingBlobs,
+                blobId = encoded.blobId,
+                mimeType = MIME_BINARY,
+                bytes = encoded.bytes
+            ) ?: return null
+            if (wrote) writtenCount++
+            chunkBlobIds.add(encoded.blobId)
+        }
+
+        val strokesCount = parsedDoc.strokes.size
+        val preview = if (strokesCount == 0) {
+            if (fallbackEntry.previewText.isNotBlank()) fallbackEntry.previewText else "Empty note"
+        } else {
+            "$strokesCount stroke${if (strokesCount == 1) "" else "s"}"
+        }
+        val recipe = SnapshotNoteRecipe(
+            version = 2,
+            noteId = parsedDoc.noteId,
+            folderId = parsedDoc.folderId,
+            title = parsedDoc.title,
+            createdAt = parsedDoc.createdAt,
+            updatedAt = parsedDoc.updatedAt,
+            zoom = parsedDoc.zoom,
+            scrollY = parsedDoc.scrollY,
+            previewText = preview,
+            strokeCount = strokesCount,
+            maxY = SnapshotChunkCodec.computeMaxY(parsedDoc.strokes),
+            strokeChunks = chunkBlobIds,
+            images = parsedDoc.images,
+            textBlocks = parsedDoc.textBlocks
+        )
+
+        val recipeBytes = SnapshotChunkCodec.serializeRecipe(recipe).toByteArray(Charsets.UTF_8)
+        val recipeSha = SnapshotChunkCodec.sha256Hex(recipeBytes)
+        val recipeBlobId = SnapshotChunkCodec.recipeBlobId(recipeSha)
+        val wroteRecipe = writeObjectIfAbsent(
+            context = context,
+            objectsDir = objectsDir,
+            existingBlobs = existingBlobs,
+            blobId = recipeBlobId,
+            mimeType = MIME_JSON,
+            bytes = recipeBytes
+        ) ?: return null
+        if (wroteRecipe) writtenCount++
+
+        val mediaRefs = mutableListOf<SnapshotMediaEntry>()
+        val seenMediaNames = mutableSetOf<String>()
+        for (img in parsedDoc.images) {
+            val safeName = img.localFileName
+            if (!SafeStoragePaths.isValidFileName(safeName) || !seenMediaNames.add(safeName)) continue
+
+            val mediaFile = storageManager?.resolveImageFileOrNull(safeName)?.takeIf { it.exists() }
+            if (mediaFile != null) {
+                val mediaSha = try {
+                    mediaFile.inputStream().use { SnapshotChunkCodec.sha256Hex(it) }
+                } catch (_: Exception) {
+                    continue
+                }
+                val mediaBlobId = SnapshotChunkCodec.mediaBlobId(mediaSha)
+                val wroteMedia = writeObjectFileIfAbsent(
+                    context = context,
+                    objectsDir = objectsDir,
+                    existingBlobs = existingBlobs,
+                    blobId = mediaBlobId,
+                    sourceFile = mediaFile
+                ) ?: return null
+                if (wroteMedia) writtenCount++
+                mediaRefs.add(SnapshotMediaEntry(fileName = safeName, blobId = mediaBlobId))
+            } else {
+                val mediaBytes = mediaLookup(safeName) ?: continue
+                val mediaSha = SnapshotChunkCodec.sha256Hex(mediaBytes)
+                val mediaBlobId = SnapshotChunkCodec.mediaBlobId(mediaSha)
+                val wroteMedia = writeObjectIfAbsent(
+                    context = context,
+                    objectsDir = objectsDir,
+                    existingBlobs = existingBlobs,
+                    blobId = mediaBlobId,
+                    mimeType = MIME_BINARY,
+                    bytes = mediaBytes
+                ) ?: return null
+                if (wroteMedia) writtenCount++
+                mediaRefs.add(SnapshotMediaEntry(fileName = safeName, blobId = mediaBlobId))
+            }
+        }
+
+        val updatedEntry = fallbackEntry.copy(
+            previewText = preview,
+            blobId = "",
+            recipeBlobId = recipeBlobId
+        )
+        return StoredNoteResult(updatedEntry, chunkBlobIds, mediaRefs, writtenCount)
     }
 
     fun createSnapshot(
@@ -372,12 +617,12 @@ object BackupManager {
             val snapshotsDir = getOrCreateSubdirectory(rootDoc, SNAPSHOTS_DIR)
                 ?: return BackupResult(false, message = "Cannot create snapshots directory", error = "Snapshots dir null")
 
-            // Cache existing non-empty object blobs to eliminate redundant writes
-            val existingBlobs = objectsDir.listFiles().associateBy { it.name ?: "" }
+            val existingBlobs = objectsDir.listFiles().associateBy { it.name ?: "" }.toMutableMap()
 
             var newBlobsWritten = 0
             val snapshotNotes = mutableListOf<SnapshotNoteEntry>()
             val snapshotMediaMap = LinkedHashMap<String, SnapshotMediaEntry>()
+            val cachePrefix = treeUri.toString()
 
             for (note in notes) {
                 if (!SafeStoragePaths.isValidId(note.id)) {
@@ -386,62 +631,81 @@ object BackupManager {
                 val localFile = storageManager.getFileForNote(note.id)
                 if (!localFile.exists()) continue
 
-                val bytes = localFile.readBytes()
-                val crc = computeCrc32(bytes)
-                val blobId = "${note.id}_${crc}.bignote"
+                val fileSize = localFile.length()
+                val fileMtime = localFile.lastModified()
+                val cacheKey = "$cachePrefix|${note.id}"
+                val cached = noteBackupCache[cacheKey]
 
-                val existingBlob = existingBlobs[blobId]
-                if (existingBlob == null || existingBlob.length() <= 0L) {
-                    existingBlob?.delete()
-                    val newBlobDoc = objectsDir.createFile(MIME_BINARY, blobId)
-                        ?: return BackupResult(false, message = "Failed to create backup blob for '${note.title}'", error = "createFile null: $blobId")
-                    if (!writeSafBytes(context, newBlobDoc, bytes)) {
-                        newBlobDoc.delete()
-                        return BackupResult(false, message = "Failed to write backup blob for '${note.title}'", error = "Write failed: $blobId")
+                if (cached != null &&
+                    cached.fileSize == fileSize &&
+                    cached.lastModified == fileMtime &&
+                    existingBlobs[cached.entry.recipeBlobId]?.let { it.length() > 0L } == true &&
+                    cached.strokeChunks.all { existingBlobs[it]?.let { doc -> doc.length() > 0L } == true } &&
+                    cached.mediaRefs.all { existingBlobs[it.blobId]?.let { doc -> doc.length() > 0L } == true }
+                ) {
+                    snapshotNotes.add(
+                        cached.entry.copy(
+                            folderId = note.folderId,
+                            title = note.title,
+                            createdAt = note.createdAt,
+                            updatedAt = note.updatedAt
+                        )
+                    )
+                    for (m in cached.mediaRefs) {
+                        snapshotMediaMap.putIfAbsent(m.fileName, m)
                     }
-                    newBlobsWritten++
+                    continue
                 }
 
-                // Back up embedded canvas images referenced by this note
+                val bytes = localFile.readBytes()
                 val parsedDoc = try {
                     BigNoteBinaryFormat.deserialize(bytes)
-                } catch (_: Exception) {
-                    null
-                }
-                if (parsedDoc != null) {
-                    for (img in parsedDoc.images) {
-                        val safeName = img.localFileName
-                        if (snapshotMediaMap.containsKey(safeName)) continue
-                        val mediaFile = storageManager.resolveImageFileOrNull(safeName) ?: continue
-                        if (!mediaFile.exists()) continue
-                        val mediaBytes = mediaFile.readBytes()
-                        val mediaCrc = computeCrc32(mediaBytes)
-                        val mediaBlobId = "media_${mediaCrc}_$safeName"
-                        val existingMediaBlob = existingBlobs[mediaBlobId]
-                        if (existingMediaBlob == null || existingMediaBlob.length() <= 0L) {
-                            existingMediaBlob?.delete()
-                            val newMediaDoc = objectsDir.createFile(MIME_BINARY, mediaBlobId)
-                                ?: return BackupResult(false, message = "Failed to create media backup blob", error = "createFile null: $mediaBlobId")
-                            if (!writeSafBytes(context, newMediaDoc, mediaBytes)) {
-                                newMediaDoc.delete()
-                                return BackupResult(false, message = "Failed to write media backup blob", error = "Write failed: $mediaBlobId")
-                            }
-                            newBlobsWritten++
-                        }
-                        snapshotMediaMap[safeName] = SnapshotMediaEntry(fileName = safeName, blobId = mediaBlobId)
-                    }
+                } catch (e: Exception) {
+                    return BackupResult(
+                        false,
+                        message = "Failed to read note '${note.title}' for backup",
+                        error = "Deserialize failed: ${e.message}"
+                    )
                 }
 
-                snapshotNotes.add(
-                    SnapshotNoteEntry(
-                        id = note.id,
-                        folderId = note.folderId,
-                        title = note.title,
-                        createdAt = note.createdAt,
-                        updatedAt = note.updatedAt,
-                        previewText = note.previewText,
-                        blobId = blobId
-                    )
+                val baseEntry = SnapshotNoteEntry(
+                    id = note.id,
+                    folderId = note.folderId,
+                    title = note.title,
+                    createdAt = note.createdAt,
+                    updatedAt = note.updatedAt,
+                    previewText = note.previewText
+                )
+
+                val stored = storeNoteAsV2Recipe(
+                    context = context,
+                    objectsDir = objectsDir,
+                    existingBlobs = existingBlobs,
+                    parsedDoc = parsedDoc,
+                    fallbackEntry = baseEntry,
+                    storageManager = storageManager,
+                    mediaLookup = { null }
+                ) ?: return BackupResult(
+                    false,
+                    message = "Failed to write incremental backup chunks for '${note.title}'",
+                    error = "Chunk/recipe write failed: ${note.id}"
+                )
+
+                newBlobsWritten += stored.writtenObjectsCount
+                val entry = stored.entry
+                val chunkIds = stored.strokeChunks
+                val mediaRefs = stored.mediaRefs
+                snapshotNotes.add(entry)
+                for (m in mediaRefs) {
+                    snapshotMediaMap.putIfAbsent(m.fileName, m)
+                }
+
+                noteBackupCache[cacheKey] = CachedNoteBackup(
+                    fileSize = fileSize,
+                    lastModified = fileMtime,
+                    entry = entry,
+                    strokeChunks = chunkIds,
+                    mediaRefs = mediaRefs
                 )
             }
 
@@ -456,16 +720,13 @@ object BackupManager {
                 trigger = trigger,
                 folders = folders,
                 notes = snapshotNotes,
-                media = snapshotMediaMap.values.toList()
+                media = snapshotMediaMap.values.toList(),
+                version = SnapshotManifest.VERSION_V2
             )
 
-            // Write snapshot manifest file (fail fast if SAF write fails)
             val snapshotFileName = "$snapshotId.json"
-            val snapshotDoc = snapshotsDir.createFile(MIME_JSON, snapshotFileName)
-                ?: return BackupResult(false, message = "Failed to create snapshot descriptor", error = "createFile null: $snapshotFileName")
-            val manifestJson = serializeSnapshot(manifest)
-            if (!writeSafBytes(context, snapshotDoc, manifestJson.toByteArray(Charsets.UTF_8))) {
-                snapshotDoc.delete()
+            val manifestBytes = serializeSnapshot(manifest).toByteArray(Charsets.UTF_8)
+            if (!writeSafFileAtomically(context, snapshotsDir, snapshotFileName, MIME_JSON, manifestBytes)) {
                 return BackupResult(false, message = "Failed to write snapshot descriptor", error = "Write failed: $snapshotFileName")
             }
 
@@ -498,12 +759,19 @@ object BackupManager {
 
             val updatedSnapshots = listOf(newSummary) + (existingTimeline?.snapshots ?: emptyList())
             val updatedTimeline = TimelineIndex(
-                version = 1,
+                version = 2,
                 lastUpdated = now,
                 snapshots = updatedSnapshots
             )
 
-            if (!writeTimelineSaf(context, rootDoc, serializeTimelineIndex(updatedTimeline))) {
+            if (!writeSafFileAtomically(
+                    context,
+                    rootDoc,
+                    TIMELINE_INDEX_FILE,
+                    MIME_JSON,
+                    serializeTimelineIndex(updatedTimeline).toByteArray(Charsets.UTF_8)
+                )
+            ) {
                 return BackupResult(
                     false,
                     message = "Failed to update backup timeline index",
@@ -511,12 +779,28 @@ object BackupManager {
                 )
             }
 
+            // Apply GFS retention automatically for auto-backups (never touches manual snapshots)
+            var autoPruned = 0
+            if (AutoRetentionPolicy.isAutoTrigger(trigger)) {
+                val idsToDelete = AutoRetentionPolicy.selectAutoSnapshotsToDelete(updatedSnapshots, nowMillis = now)
+                if (idsToDelete.isNotEmpty()) {
+                    val pruneRes = pruneSnapshotsInternalLocked(context, rootDoc, snapshotsDir, updatedTimeline) { id, _, _ ->
+                        idsToDelete.contains(id)
+                    }
+                    if (pruneRes.success) {
+                        autoPruned = pruneRes.deletedSnapshotsCount
+                    }
+                }
+            }
+
+            val prunedSuffix = if (autoPruned > 0) " Pruned $autoPruned old auto-snapshot${if (autoPruned == 1) "" else "s"}." else ""
             BackupResult(
                 success = true,
                 snapshotId = snapshotId,
                 notesBackedUp = snapshotNotes.size,
                 newBlobsWritten = newBlobsWritten,
-                message = "Snapshot created: ${snapshotNotes.size} note${if (snapshotNotes.size == 1) "" else "s"} ($newBlobsWritten new blob${if (newBlobsWritten == 1) "" else "s"})."
+                autoPrunedCount = autoPruned,
+                message = "Snapshot created: ${snapshotNotes.size} note${if (snapshotNotes.size == 1) "" else "s"} ($newBlobsWritten new object${if (newBlobsWritten == 1) "" else "s"}).$prunedSuffix"
             )
         } catch (e: Exception) {
             e.printStackTrace()
@@ -527,9 +811,7 @@ object BackupManager {
     private fun getTimelineIndex(context: Context, rootDoc: DocumentFile): TimelineIndex? {
         val fileDoc = rootDoc.findFile(TIMELINE_INDEX_FILE) ?: return null
         return try {
-            val text = context.contentResolver.openInputStream(fileDoc.uri)?.use { stream ->
-                stream.bufferedReader(Charsets.UTF_8).readText()
-            } ?: return null
+            val text = readSafText(context, fileDoc) ?: return null
             deserializeTimelineIndex(text)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -551,9 +833,7 @@ object BackupManager {
                 val files = snapshotsDir.listFiles().filter { it.name?.endsWith(".json") == true }
                 val summaries = mutableListOf<TimelineSnapshotSummary>()
                 for (f in files) {
-                    val text = context.contentResolver.openInputStream(f.uri)?.use { stream ->
-                        stream.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: continue
+                    val text = readSafText(context, f) ?: continue
                     val manifest = deserializeSnapshot(text) ?: continue
                     val titlesSummary = manifest.notes.take(3).joinToString(", ") { it.title }
                     summaries.add(
@@ -584,16 +864,131 @@ object BackupManager {
             val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return null
             val snapshotsDir = rootDoc.findFile(SNAPSHOTS_DIR) ?: return null
             val snapDoc = snapshotsDir.findFile("$snapshotId.json") ?: return null
-
-            val text = context.contentResolver.openInputStream(snapDoc.uri)?.use { stream ->
-                stream.bufferedReader(Charsets.UTF_8).readText()
-            } ?: return null
-
+            val text = readSafText(context, snapDoc) ?: return null
             deserializeSnapshot(text)
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
+    }
+
+    private fun loadAndValidateNote(
+        context: Context,
+        entry: SnapshotNoteEntry,
+        objectFiles: Map<String, DocumentFile>,
+        recipeCache: MutableMap<String, SnapshotNoteRecipe> = mutableMapOf(),
+        chunkCache: MutableMap<String, List<Stroke>> = mutableMapOf()
+    ): Pair<ValidatedNote?, String?> {
+        if (!SafeStoragePaths.isValidId(entry.id)) {
+            return null to "Invalid note ID: ${entry.id}"
+        }
+
+        // V2 content-addressed incremental recipe path
+        if (entry.recipeBlobId.isNotBlank()) {
+            if (!SafeStoragePaths.isValidFileName(entry.recipeBlobId)) {
+                return null to "Invalid recipe blob ID: ${entry.recipeBlobId}"
+            }
+            val recipe = recipeCache[entry.recipeBlobId] ?: run {
+                val recipeDoc = objectFiles[entry.recipeBlobId]
+                    ?: return null to "Missing recipe blob: ${entry.recipeBlobId}"
+                val recipeBytes = readSafBytes(context, recipeDoc)
+                    ?: return null to "Failed to read recipe blob: ${entry.recipeBlobId}"
+                val expectedSha = SnapshotChunkCodec.extractSha256(
+                    entry.recipeBlobId,
+                    SnapshotChunkCodec.RECIPE_PREFIX,
+                    SnapshotChunkCodec.RECIPE_SUFFIX
+                )
+                if (expectedSha != null && !SnapshotChunkCodec.sha256Hex(recipeBytes).equals(expectedSha, ignoreCase = true)) {
+                    return null to "Recipe checksum mismatch: ${entry.recipeBlobId}"
+                }
+                val parsed = SnapshotChunkCodec.deserializeRecipe(String(recipeBytes, Charsets.UTF_8))
+                    ?: return null to "Corrupt recipe blob: ${entry.recipeBlobId}"
+                recipeCache[entry.recipeBlobId] = parsed
+                parsed
+            }
+
+            val allStrokes = mutableListOf<Stroke>()
+            var totalPoints = 0L
+            for (chunkBlobId in recipe.strokeChunks) {
+                if (!SafeStoragePaths.isValidFileName(chunkBlobId)) {
+                    return null to "Invalid chunk blob ID: $chunkBlobId"
+                }
+                val chunkStrokes = chunkCache[chunkBlobId] ?: run {
+                    val chunkDoc = objectFiles[chunkBlobId]
+                        ?: return null to "Missing chunk blob: $chunkBlobId"
+                    val chunkBytes = readSafBytes(context, chunkDoc)
+                        ?: return null to "Failed to read chunk blob: $chunkBlobId"
+                    val expectedChunkSha = SnapshotChunkCodec.extractSha256(
+                        chunkBlobId,
+                        SnapshotChunkCodec.CHUNK_PREFIX,
+                        SnapshotChunkCodec.CHUNK_SUFFIX
+                    )
+                    if (expectedChunkSha != null && !SnapshotChunkCodec.sha256Hex(chunkBytes).equals(expectedChunkSha, ignoreCase = true)) {
+                        return null to "Chunk checksum mismatch: $chunkBlobId"
+                    }
+                    val decoded = try {
+                        SnapshotChunkCodec.decodeStrokeChunk(chunkBytes)
+                    } catch (e: Exception) {
+                        return null to "Corrupt chunk blob $chunkBlobId: ${e.message}"
+                    }
+                    chunkCache[chunkBlobId] = decoded
+                    decoded
+                }
+                allStrokes.addAll(chunkStrokes)
+                if (allStrokes.size > BigNoteBinaryFormat.MAX_STROKES) {
+                    return null to "Reconstructed stroke count exceeds limit"
+                }
+                for (s in chunkStrokes) {
+                    totalPoints += s.points.size.toLong()
+                    if (totalPoints > BigNoteBinaryFormat.MAX_TOTAL_POINTS) {
+                        return null to "Reconstructed point count exceeds limit"
+                    }
+                }
+            }
+
+            val doc = SnapshotChunkCodec.reconstructDocument(recipe, allStrokes)
+            val serializedBytes = try {
+                BigNoteBinaryFormat.serialize(doc)
+            } catch (e: Exception) {
+                return null to "Failed to serialize restored note: ${e.message}"
+            }
+            return ValidatedNote(entry, serializedBytes, doc) to null
+        }
+
+        // V1 legacy whole-file blob path
+        if (!SafeStoragePaths.isValidFileName(entry.blobId)) {
+            return null to "Invalid blob ID: ${entry.blobId}"
+        }
+        val blobDoc = objectFiles[entry.blobId] ?: objectFiles["${entry.id}.bignote"]
+            ?: return null to "Blob missing: ${entry.blobId}"
+        val bytes = readSafBytes(context, blobDoc)
+            ?: return null to "Read error: ${entry.blobId}"
+        val expectedCrc = extractExpectedCrc(entry.blobId, "${entry.id}_", ".bignote")
+        if (expectedCrc != null && blobDoc.name == entry.blobId && !computeCrc32(bytes).equals(expectedCrc, ignoreCase = true)) {
+            return null to "CRC mismatch: ${entry.blobId}"
+        }
+        val parsedDoc = try {
+            BigNoteBinaryFormat.deserialize(bytes)
+        } catch (e: Exception) {
+            return null to "Deserialize failed: ${e.message}"
+        }
+        return ValidatedNote(entry, bytes, parsedDoc) to null
+    }
+
+    private fun validateMediaBytes(entry: SnapshotMediaEntry, bytes: ByteArray): Boolean {
+        val expectedSha = SnapshotChunkCodec.extractSha256(
+            entry.blobId,
+            SnapshotChunkCodec.MEDIA_PREFIX,
+            SnapshotChunkCodec.MEDIA_SUFFIX
+        )
+        if (expectedSha != null) {
+            return SnapshotChunkCodec.sha256Hex(bytes).equals(expectedSha, ignoreCase = true)
+        }
+        val expectedCrc = extractExpectedCrc(entry.blobId, "media_", "_${entry.fileName}")
+        if (expectedCrc != null) {
+            return computeCrc32(bytes).equals(expectedCrc, ignoreCase = true)
+        }
+        return true
     }
 
     fun restoreSnapshot(
@@ -617,26 +1012,20 @@ object BackupManager {
 
             val objectFiles = objectsDir.listFiles().associateBy { it.name ?: "" }
 
-            // 1. Pre-validate all note blobs (ID safety, CRC32 integrity, binary deserialization) BEFORE writing anything locally
-            val validatedNotes = mutableListOf<Triple<SnapshotNoteEntry, ByteArray, BigNoteDocument>>()
+            // 1. Pre-validate all note entries (v1 CRC/blob or v2 SHA-256 recipe/chunks) BEFORE writing anything locally
+            val validatedNotes = mutableListOf<ValidatedNote>()
+            val recipeCache = mutableMapOf<String, SnapshotNoteRecipe>()
+            val chunkCache = mutableMapOf<String, List<Stroke>>()
             for (entry in manifest.notes) {
-                if (!SafeStoragePaths.isValidId(entry.id) || !SafeStoragePaths.isValidFileName(entry.blobId)) {
-                    return RestoreResult(false, message = "Backup contains invalid note or blob identifier", error = "Invalid ID: ${entry.id}")
+                val (validated, error) = loadAndValidateNote(context, entry, objectFiles, recipeCache, chunkCache)
+                if (validated == null) {
+                    return RestoreResult(
+                        false,
+                        message = "Backup verification failed for '${entry.title}'",
+                        error = error
+                    )
                 }
-                val blobDoc = objectFiles[entry.blobId] ?: objectFiles["${entry.id}.bignote"]
-                    ?: return RestoreResult(false, message = "Missing backup blob for '${entry.title}'", error = "Blob missing: ${entry.blobId}")
-                val bytes = context.contentResolver.openInputStream(blobDoc.uri)?.use { it.readBytes() }
-                    ?: return RestoreResult(false, message = "Failed to read backup blob for '${entry.title}'", error = "Read error: ${entry.blobId}")
-                val expectedCrc = extractExpectedCrc(entry.blobId, "${entry.id}_", ".bignote")
-                if (expectedCrc != null && blobDoc.name == entry.blobId && !computeCrc32(bytes).equals(expectedCrc, ignoreCase = true)) {
-                    return RestoreResult(false, message = "Backup blob checksum mismatch for '${entry.title}'", error = "CRC mismatch: ${entry.blobId}")
-                }
-                val parsedDoc = try {
-                    BigNoteBinaryFormat.deserialize(bytes)
-                } catch (e: Exception) {
-                    return RestoreResult(false, message = "Backup blob is corrupt for '${entry.title}'", error = "Deserialize failed: ${e.message}")
-                }
-                validatedNotes.add(Triple(entry, bytes, parsedDoc))
+                validatedNotes.add(validated)
             }
 
             // 2. Pre-validate all media blobs referenced in manifest
@@ -647,11 +1036,10 @@ object BackupManager {
                 }
                 val mediaBlobDoc = objectFiles[mediaEntry.blobId]
                     ?: return RestoreResult(false, message = "Missing backup media '${mediaEntry.fileName}'", error = "Media blob missing: ${mediaEntry.blobId}")
-                val mediaBytes = context.contentResolver.openInputStream(mediaBlobDoc.uri)?.use { it.readBytes() }
+                val mediaBytes = readSafBytes(context, mediaBlobDoc)
                     ?: return RestoreResult(false, message = "Failed to read backup media '${mediaEntry.fileName}'", error = "Media read error: ${mediaEntry.blobId}")
-                val expectedCrc = extractExpectedCrc(mediaEntry.blobId, "media_", "_${mediaEntry.fileName}")
-                if (expectedCrc != null && !computeCrc32(mediaBytes).equals(expectedCrc, ignoreCase = true)) {
-                    return RestoreResult(false, message = "Media checksum mismatch for '${mediaEntry.fileName}'", error = "Media CRC mismatch: ${mediaEntry.blobId}")
+                if (!validateMediaBytes(mediaEntry, mediaBytes)) {
+                    return RestoreResult(false, message = "Media checksum mismatch for '${mediaEntry.fileName}'", error = "Media checksum mismatch: ${mediaEntry.blobId}")
                 }
                 validatedMedia.add(mediaEntry to mediaBytes)
             }
@@ -662,19 +1050,14 @@ object BackupManager {
             }
 
             val restoredNotes = mutableListOf<NoteItem>()
-            for ((entry, bytes, parsedDoc) in validatedNotes) {
-                storageManager.writeValidatedNoteBytes(entry.id, bytes)
+            for (validated in validatedNotes) {
+                val entry = validated.entry
+                val parsedDoc = validated.document
+                storageManager.writeValidatedNoteBytes(entry.id, validated.serializedBytes)
 
                 val strokesCount = parsedDoc.strokes.size
                 val preview = if (strokesCount == 0) "Empty note" else "$strokesCount stroke${if (strokesCount == 1) "" else "s"}"
-                var maxY = 0f
-                for (s in parsedDoc.strokes) {
-                    val halfBase = s.baseWidth * 0.5f
-                    for (p in s.points) {
-                        val ptY = p.y + halfBase * p.pressure
-                        if (ptY > maxY) maxY = ptY
-                    }
-                }
+                val maxY = SnapshotChunkCodec.computeMaxY(parsedDoc.strokes)
 
                 restoredNotes.add(
                     NoteItem(
@@ -708,8 +1091,6 @@ object BackupManager {
 
             storageManager.saveFolders(finalFolders)
 
-            // If a blank default note (e.g. note_1) was created on clean install and is not part of this snapshot,
-            // clean up its file so it doesn't linger as an unwanted orphan
             if (manifest.notes.none { it.id == "note_1" }) {
                 val placeholder = storageManager.getFileForNote("note_1")
                 if (placeholder.exists()) {
@@ -725,7 +1106,6 @@ object BackupManager {
                 }
             }
 
-            // Persist all restored notes to notes_index.json atomically
             storageManager.saveNotesIndex(restoredNotes)
 
             RestoreResult(
@@ -763,30 +1143,15 @@ object BackupManager {
             val noteEntry = manifest.notes.find { it.id == noteId }
                 ?: return CherryPickResult(false, message = "Note not found in this snapshot", error = "Note missing")
 
-            if (!SafeStoragePaths.isValidFileName(noteEntry.blobId)) {
-                return CherryPickResult(false, message = "Invalid backup blob identifier", error = "Invalid blobId")
-            }
-
             val objectsDir = rootDoc.findFile(OBJECTS_DIR)
                 ?: return CherryPickResult(false, message = "Objects directory not found", error = "Objects dir missing")
 
             val objectFiles = objectsDir.listFiles().associateBy { it.name ?: "" }
-            val blobDoc = objectFiles[noteEntry.blobId] ?: objectFiles["${noteEntry.id}.bignote"]
-                ?: return CherryPickResult(false, message = "Note data blob not found in objects pool", error = "Blob missing")
-
-            val bytes = context.contentResolver.openInputStream(blobDoc.uri)?.use { it.readBytes() }
-                ?: return CherryPickResult(false, message = "Failed to read note blob", error = "Read stream error")
-
-            val expectedCrc = extractExpectedCrc(noteEntry.blobId, "${noteEntry.id}_", ".bignote")
-            if (expectedCrc != null && blobDoc.name == noteEntry.blobId && !computeCrc32(bytes).equals(expectedCrc, ignoreCase = true)) {
-                return CherryPickResult(false, message = "Note blob checksum mismatch", error = "CRC mismatch")
+            val (validated, error) = loadAndValidateNote(context, noteEntry, objectFiles)
+            if (validated == null) {
+                return CherryPickResult(false, message = "Failed to verify note backup", error = error)
             }
-
-            val parsedDoc = try {
-                BigNoteBinaryFormat.deserialize(bytes)
-            } catch (e: Exception) {
-                return CherryPickResult(false, message = "Note blob is corrupt", error = "Deserialize failed: ${e.message}")
-            } ?: return CherryPickResult(false, message = "Note blob is corrupt", error = "Deserialize returned null")
+            val parsedDoc = validated.document
 
             // Restore any embedded media referenced by this note before saving the note
             val mediaByName = manifest.media.associateBy { it.fileName }
@@ -794,25 +1159,16 @@ object BackupManager {
                 val mediaEntry = mediaByName[img.localFileName] ?: continue
                 if (!SafeStoragePaths.isValidFileName(mediaEntry.fileName) || !SafeStoragePaths.isValidFileName(mediaEntry.blobId)) continue
                 val mediaBlobDoc = objectFiles[mediaEntry.blobId] ?: continue
-                val mediaBytes = context.contentResolver.openInputStream(mediaBlobDoc.uri)?.use { it.readBytes() } ?: continue
-                val mediaCrc = extractExpectedCrc(mediaEntry.blobId, "media_", "_${mediaEntry.fileName}")
-                if (mediaCrc != null && !computeCrc32(mediaBytes).equals(mediaCrc, ignoreCase = true)) continue
+                val mediaBytes = readSafBytes(context, mediaBlobDoc) ?: continue
+                if (!validateMediaBytes(mediaEntry, mediaBytes)) continue
                 storageManager.writeMediaBytes(mediaEntry.fileName, mediaBytes)
             }
 
-            // Write validated note atomically into app storage under per-note lock
-            storageManager.writeValidatedNoteBytes(noteEntry.id, bytes)
+            storageManager.writeValidatedNoteBytes(noteEntry.id, validated.serializedBytes)
 
             val strokesCount = parsedDoc.strokes.size
             val preview = if (strokesCount == 0) "Empty note" else "$strokesCount stroke${if (strokesCount == 1) "" else "s"}"
-            var maxY = 0f
-            for (s in parsedDoc.strokes) {
-                val halfBase = s.baseWidth * 0.5f
-                for (p in s.points) {
-                    val ptY = p.y + halfBase * p.pressure
-                    if (ptY > maxY) maxY = ptY
-                }
-            }
+            val maxY = SnapshotChunkCodec.computeMaxY(parsedDoc.strokes)
 
             val restoredNote = NoteItem(
                 id = noteEntry.id,
@@ -853,12 +1209,214 @@ object BackupManager {
         }
     }
 
+    fun hasLegacySnapshots(context: Context, treeUri: Uri): Boolean {
+        return try {
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return false
+            val index = getTimelineIndex(context, rootDoc)
+            if (index != null && index.version < 2) return true
+            val snapshotsDir = rootDoc.findFile(SNAPSHOTS_DIR) ?: return false
+            val files = snapshotsDir.listFiles().filter { it.name?.endsWith(".json") == true }
+            files.any { f ->
+                val text = readSafText(context, f) ?: return@any false
+                val manifest = deserializeSnapshot(text) ?: return@any false
+                manifest.version < SnapshotManifest.VERSION_V2 || manifest.notes.any { it.recipeBlobId.isBlank() }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Migrates all legacy v1 whole-file snapshots in [treeUri] into v2 content-addressed
+     * chunked snapshots, preserves every snapshot's metadata/timeline entry, and removes
+     * unreferenced legacy blobs only after every migrated manifest is written safely.
+     */
+    fun migrateLegacySnapshots(
+        context: Context,
+        treeUri: Uri
+    ): MigrationResult = synchronized(backupLock) {
+        return try {
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: return MigrationResult(false, message = "Cannot access backup folder", error = "DocumentFile null")
+            if (!rootDoc.canWrite()) {
+                return MigrationResult(false, message = "Backup folder is read-only", error = "Not writable")
+            }
+            val snapshotsDir = rootDoc.findFile(SNAPSHOTS_DIR)
+                ?: return MigrationResult(false, message = "Snapshots directory not found", error = "Snapshots dir missing")
+            val objectsDir = rootDoc.findFile(OBJECTS_DIR)
+                ?: return MigrationResult(false, message = "Objects directory not found", error = "Objects dir missing")
+
+            val timelineIndex = getTimelineIndex(context, rootDoc)
+                ?: return MigrationResult(false, message = "Timeline index not found", error = "Index missing")
+
+            val existingBlobs = objectsDir.listFiles().associateBy { it.name ?: "" }.toMutableMap()
+            val snapshotFiles = snapshotsDir.listFiles().associateBy { it.name ?: "" }
+
+            val convertedV1NoteCache = mutableMapOf<String, StoredNoteResult>()
+            var migratedCount = 0
+            var newObjectsWritten = 0
+
+            for (snapSummary in timelineIndex.snapshots) {
+                val snapDoc = snapshotFiles["${snapSummary.id}.json"]
+                    ?: return MigrationResult(false, message = "Missing snapshot '${snapSummary.id}'", error = "Snapshot file missing")
+                val manifestText = readSafText(context, snapDoc)
+                    ?: return MigrationResult(false, message = "Cannot read snapshot '${snapSummary.id}'", error = "Snapshot read error")
+                val manifest = deserializeSnapshot(manifestText)
+                    ?: return MigrationResult(false, message = "Cannot parse snapshot '${snapSummary.id}'", error = "Snapshot parse error")
+
+                if (manifest.version >= SnapshotManifest.VERSION_V2 && manifest.notes.all { it.recipeBlobId.isNotBlank() }) {
+                    continue
+                }
+
+                // Pre-load legacy media map for this snapshot so embedded images can be re-addressed by SHA-256
+                val legacyMediaByName = manifest.media.associateBy { it.fileName }
+                val newNotes = mutableListOf<SnapshotNoteEntry>()
+                val newMediaMap = LinkedHashMap<String, SnapshotMediaEntry>()
+
+                for (entry in manifest.notes) {
+                    if (entry.recipeBlobId.isNotBlank()) {
+                        newNotes.add(entry)
+                        continue
+                    }
+
+                    val cached = convertedV1NoteCache[entry.blobId]
+                    if (cached != null) {
+                        newNotes.add(
+                            entry.copy(
+                                previewText = cached.entry.previewText,
+                                blobId = "",
+                                recipeBlobId = cached.entry.recipeBlobId
+                            )
+                        )
+                        for (m in cached.mediaRefs) {
+                            newMediaMap.putIfAbsent(m.fileName, m)
+                        }
+                        continue
+                    }
+
+                    val (validated, err) = loadAndValidateNote(context, entry, existingBlobs)
+                    if (validated == null) {
+                        return MigrationResult(
+                            false,
+                            message = "Cannot migrate note '${entry.title}' in ${snapSummary.formattedDate}",
+                            error = err
+                        )
+                    }
+
+                    val stored = storeNoteAsV2Recipe(
+                        context = context,
+                        objectsDir = objectsDir,
+                        existingBlobs = existingBlobs,
+                        parsedDoc = validated.document,
+                        fallbackEntry = entry,
+                        storageManager = null,
+                        mediaLookup = { fileName ->
+                            val legacyEntry = legacyMediaByName[fileName] ?: return@storeNoteAsV2Recipe null
+                            val doc = existingBlobs[legacyEntry.blobId] ?: return@storeNoteAsV2Recipe null
+                            readSafBytes(context, doc)
+                        }
+                    ) ?: return MigrationResult(
+                        false,
+                        message = "Failed writing v2 objects for '${entry.title}'",
+                        error = "Object write failed"
+                    )
+
+                    newObjectsWritten += stored.writtenObjectsCount
+                    convertedV1NoteCache[entry.blobId] = stored
+                    newNotes.add(stored.entry)
+                    for (m in stored.mediaRefs) {
+                        newMediaMap.putIfAbsent(m.fileName, m)
+                    }
+                }
+
+                // Preserve any extra media entries in manifest not referenced in parsedDoc.images
+                for (m in manifest.media) {
+                    if (newMediaMap.containsKey(m.fileName)) continue
+                    val doc = existingBlobs[m.blobId] ?: continue
+                    val bytes = readSafBytes(context, doc) ?: continue
+                    val sha = SnapshotChunkCodec.sha256Hex(bytes)
+                    val newBlobId = SnapshotChunkCodec.mediaBlobId(sha)
+                    val wrote = writeObjectIfAbsent(context, objectsDir, existingBlobs, newBlobId, MIME_BINARY, bytes)
+                        ?: return MigrationResult(false, message = "Failed writing media object", error = "Media write failed")
+                    if (wrote) newObjectsWritten++
+                    newMediaMap[m.fileName] = SnapshotMediaEntry(fileName = m.fileName, blobId = newBlobId)
+                }
+
+                val v2Manifest = manifest.copy(
+                    version = SnapshotManifest.VERSION_V2,
+                    notes = newNotes,
+                    media = newMediaMap.values.toList()
+                )
+                val v2Bytes = serializeSnapshot(v2Manifest).toByteArray(Charsets.UTF_8)
+                if (!writeSafFileAtomically(context, snapshotsDir, "${manifest.id}.json", MIME_JSON, v2Bytes)) {
+                    return MigrationResult(false, message = "Failed updating snapshot '${manifest.id}'", error = "Manifest rewrite failed")
+                }
+                migratedCount++
+            }
+
+            // Bump timeline index to version 2 (compact JSON)
+            val updatedTimeline = timelineIndex.copy(version = 2, lastUpdated = System.currentTimeMillis())
+            if (!writeSafFileAtomically(
+                    context,
+                    rootDoc,
+                    TIMELINE_INDEX_FILE,
+                    MIME_JSON,
+                    serializeTimelineIndex(updatedTimeline).toByteArray(Charsets.UTF_8)
+                )
+            ) {
+                return MigrationResult(false, message = "Failed updating timeline index", error = "Timeline rewrite failed")
+            }
+
+            val deletedLegacy = garbageCollectObjects(context, rootDoc, snapshotsDir, updatedTimeline.snapshots)
+            noteBackupCache.clear()
+
+            MigrationResult(
+                success = true,
+                migratedSnapshotsCount = migratedCount,
+                newObjectsWritten = newObjectsWritten,
+                deletedLegacyBlobsCount = deletedLegacy,
+                message = "Migrated $migratedCount snapshot${if (migratedCount == 1) "" else "s"} to incremental v2 ($newObjectsWritten new object${if (newObjectsWritten == 1) "" else "s"}, removed $deletedLegacy legacy blob${if (deletedLegacy == 1) "" else "s"})."
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            MigrationResult(false, message = "Migration failed: ${e.localizedMessage}", error = e.message)
+        }
+    }
+
     fun deleteSnapshot(
         context: Context,
         treeUri: Uri,
         snapshotId: String
     ): PruneResult {
         return pruneSnapshotsInternal(context, treeUri) { id, _, _ -> id == snapshotId }
+    }
+
+    fun applySmartRetention(
+        context: Context,
+        treeUri: Uri
+    ): PruneResult = synchronized(backupLock) {
+        return try {
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: return PruneResult(false, message = "Cannot access backup folder", error = "DocumentFile null")
+            val snapshotsDir = rootDoc.findFile(SNAPSHOTS_DIR)
+                ?: return PruneResult(false, message = "Snapshots directory not found", error = "Snapshots dir null")
+            val timelineIndex = getTimelineIndex(context, rootDoc)
+                ?: return PruneResult(false, message = "Timeline index not found", error = "Index null")
+
+            val idsToDelete = AutoRetentionPolicy.selectAutoSnapshotsToDelete(
+                snapshots = timelineIndex.snapshots,
+                nowMillis = System.currentTimeMillis()
+            )
+            if (idsToDelete.isEmpty()) {
+                return PruneResult(true, 0, 0, "All snapshots are within smart retention limits.")
+            }
+            pruneSnapshotsInternalLocked(context, rootDoc, snapshotsDir, timelineIndex) { id, _, _ ->
+                idsToDelete.contains(id)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            PruneResult(false, message = "Retention prune failed: ${e.localizedMessage}", error = e.message)
+        }
     }
 
     fun pruneSnapshots(
@@ -890,70 +1448,82 @@ object BackupManager {
         return try {
             val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
                 ?: return PruneResult(false, message = "Cannot access backup folder", error = "DocumentFile null")
-
             val snapshotsDir = rootDoc.findFile(SNAPSHOTS_DIR)
                 ?: return PruneResult(false, message = "Snapshots directory not found", error = "Snapshots dir null")
-
             val timelineIndex = getTimelineIndex(context, rootDoc)
                 ?: return PruneResult(false, message = "Timeline index not found", error = "Index null")
 
-            val toDelete = mutableListOf<TimelineSnapshotSummary>()
-            val toKeep = mutableListOf<TimelineSnapshotSummary>()
-
-            timelineIndex.snapshots.forEachIndexed { index, summary ->
-                if (shouldDeletePredicate(summary.id, index, summary.timestamp)) {
-                    toDelete.add(summary)
-                } else {
-                    toKeep.add(summary)
-                }
-            }
-
-            if (toDelete.isEmpty()) {
-                return PruneResult(true, deletedSnapshotsCount = 0, deletedBlobsCount = 0, message = "No snapshots matched prune criteria.")
-            }
-
-            // 1. Delete matching snapshot descriptor files; retain any whose delete fails in toKeep
-            val snapshotFiles = snapshotsDir.listFiles().associateBy { it.name ?: "" }
-            var deletedSnapsCount = 0
-            for (snap in toDelete) {
-                val fileName = "${snap.id}.json"
-                val fileDoc = snapshotFiles[fileName]
-                if (fileDoc == null) {
-                    deletedSnapsCount++
-                } else if (fileDoc.delete()) {
-                    deletedSnapsCount++
-                } else {
-                    toKeep.add(snap)
-                }
-            }
-
-            // 2. Update timeline.json safely
-            val updatedTimeline = timelineIndex.copy(
-                lastUpdated = System.currentTimeMillis(),
-                snapshots = toKeep
-            )
-            if (!writeTimelineSaf(context, rootDoc, serializeTimelineIndex(updatedTimeline))) {
-                return PruneResult(
-                    false,
-                    deletedSnapshotsCount = deletedSnapsCount,
-                    message = "Failed to update timeline index; aborted blob garbage collection.",
-                    error = "Timeline write failed"
-                )
-            }
-
-            // 3. Garbage collect orphaned objects in objects/ pool (aborts cleanly if any active manifest is unreadable)
-            val deletedBlobs = garbageCollectObjects(context, rootDoc, snapshotsDir, toKeep)
-
-            PruneResult(
-                success = true,
-                deletedSnapshotsCount = deletedSnapsCount,
-                deletedBlobsCount = deletedBlobs,
-                message = "Pruned $deletedSnapsCount snapshot${if (deletedSnapsCount == 1) "" else "s"} and removed $deletedBlobs unreferenced object${if (deletedBlobs == 1) "" else "s"}."
-            )
+            pruneSnapshotsInternalLocked(context, rootDoc, snapshotsDir, timelineIndex, shouldDeletePredicate)
         } catch (e: Exception) {
             e.printStackTrace()
             PruneResult(false, message = "Prune failed: ${e.localizedMessage}", error = e.message)
         }
+    }
+
+    private fun pruneSnapshotsInternalLocked(
+        context: Context,
+        rootDoc: DocumentFile,
+        snapshotsDir: DocumentFile,
+        timelineIndex: TimelineIndex,
+        shouldDeletePredicate: (id: String, index: Int, timestamp: Long) -> Boolean
+    ): PruneResult {
+        val toDelete = mutableListOf<TimelineSnapshotSummary>()
+        val toKeep = mutableListOf<TimelineSnapshotSummary>()
+
+        timelineIndex.snapshots.forEachIndexed { index, summary ->
+            if (shouldDeletePredicate(summary.id, index, summary.timestamp)) {
+                toDelete.add(summary)
+            } else {
+                toKeep.add(summary)
+            }
+        }
+
+        if (toDelete.isEmpty()) {
+            return PruneResult(true, deletedSnapshotsCount = 0, deletedBlobsCount = 0, message = "No snapshots matched prune criteria.")
+        }
+
+        val snapshotFiles = snapshotsDir.listFiles().associateBy { it.name ?: "" }
+        var deletedSnapsCount = 0
+        for (snap in toDelete) {
+            val fileName = "${snap.id}.json"
+            val fileDoc = snapshotFiles[fileName]
+            if (fileDoc == null) {
+                deletedSnapsCount++
+            } else if (fileDoc.delete()) {
+                deletedSnapsCount++
+            } else {
+                toKeep.add(snap)
+            }
+        }
+
+        val updatedTimeline = timelineIndex.copy(
+            lastUpdated = System.currentTimeMillis(),
+            snapshots = toKeep
+        )
+        if (!writeSafFileAtomically(
+                context,
+                rootDoc,
+                TIMELINE_INDEX_FILE,
+                MIME_JSON,
+                serializeTimelineIndex(updatedTimeline).toByteArray(Charsets.UTF_8)
+            )
+        ) {
+            return PruneResult(
+                false,
+                deletedSnapshotsCount = deletedSnapsCount,
+                message = "Failed to update timeline index; aborted blob garbage collection.",
+                error = "Timeline write failed"
+            )
+        }
+
+        val deletedBlobs = garbageCollectObjects(context, rootDoc, snapshotsDir, toKeep)
+
+        return PruneResult(
+            success = true,
+            deletedSnapshotsCount = deletedSnapsCount,
+            deletedBlobsCount = deletedBlobs,
+            message = "Pruned $deletedSnapsCount snapshot${if (deletedSnapsCount == 1) "" else "s"} and removed $deletedBlobs unreferenced object${if (deletedBlobs == 1) "" else "s"}."
+        )
     }
 
     private fun garbageCollectObjects(
@@ -963,24 +1533,34 @@ object BackupManager {
         activeSnapshots: List<TimelineSnapshotSummary>
     ): Int {
         val objectsDir = rootDoc.findFile(OBJECTS_DIR) ?: return 0
+        val objectFiles = objectsDir.listFiles()
+        val objectsByName = objectFiles.associateBy { it.name ?: "" }
         val activeBlobIds = mutableSetOf<String>()
+        val checkedRecipes = mutableSetOf<String>()
 
         val snapshotFiles = snapshotsDir.listFiles().associateBy { it.name ?: "" }
         for (snap in activeSnapshots) {
             val fileDoc = snapshotFiles["${snap.id}.json"] ?: return 0
-            val manifestText = try {
-                context.contentResolver.openInputStream(fileDoc.uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                }
-            } catch (_: Exception) {
-                null
-            } ?: return 0
+            val manifestText = readSafText(context, fileDoc) ?: return 0
             val manifest = deserializeSnapshot(manifestText) ?: return 0
+
             for (note in manifest.notes) {
-                if (note.blobId.isNotBlank()) {
-                    activeBlobIds.add(note.blobId)
+                if (note.recipeBlobId.isNotBlank()) {
+                    activeBlobIds.add(note.recipeBlobId)
+                    if (checkedRecipes.add(note.recipeBlobId)) {
+                        val recipeDoc = objectsByName[note.recipeBlobId] ?: return 0
+                        val recipeText = readSafText(context, recipeDoc) ?: return 0
+                        val recipe = SnapshotChunkCodec.deserializeRecipe(recipeText) ?: return 0
+                        for (chunkId in recipe.strokeChunks) {
+                            activeBlobIds.add(chunkId)
+                        }
+                    }
+                } else {
+                    if (note.blobId.isNotBlank()) {
+                        activeBlobIds.add(note.blobId)
+                    }
+                    activeBlobIds.add("${note.id}.bignote")
                 }
-                activeBlobIds.add("${note.id}.bignote")
             }
             for (media in manifest.media) {
                 if (media.blobId.isNotBlank()) {
@@ -990,7 +1570,7 @@ object BackupManager {
         }
 
         var deletedBlobs = 0
-        for (blobDoc in objectsDir.listFiles()) {
+        for (blobDoc in objectFiles) {
             val name = blobDoc.name ?: continue
             if (!activeBlobIds.contains(name)) {
                 if (blobDoc.delete()) {

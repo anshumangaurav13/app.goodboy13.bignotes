@@ -63,6 +63,42 @@ class BackupManagerTest {
         assertEquals("note_1001", deserialized.notes[0].id)
         assertEquals("Calculus Lecture Notes", deserialized.notes[0].title)
         assertEquals("note_1001_abc123.bignote", deserialized.notes[0].blobId)
+        assertEquals(SnapshotManifest.VERSION_V1, deserialized.version)
+    }
+
+    @Test
+    fun testSnapshotV2_roundTripSerialization() {
+        val recipeId = SnapshotChunkCodec.recipeBlobId("b".repeat(64))
+        val mediaId = SnapshotChunkCodec.mediaBlobId("c".repeat(64))
+        val original = SnapshotManifest(
+            id = "snap_v2_1789457000000",
+            timestamp = 1789457000000L,
+            formattedDate = "Sep 15, 2026, 1:45 PM",
+            trigger = "Auto (App Minimized)",
+            folders = listOf(FolderItem("folder_main", "Main", 1)),
+            notes = listOf(
+                SnapshotNoteEntry(
+                    id = "note_1001",
+                    folderId = "folder_main",
+                    title = "Delta Note",
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                    previewText = "42 strokes",
+                    recipeBlobId = recipeId
+                )
+            ),
+            media = listOf(SnapshotMediaEntry(fileName = "img_1.jpg", blobId = mediaId)),
+            version = SnapshotManifest.VERSION_V2
+        )
+
+        val jsonStr = BackupManager.serializeSnapshot(original)
+        assertFalse("Manifest JSON should be compact", jsonStr.contains("\n  "))
+        val deserialized = BackupManager.deserializeSnapshot(jsonStr)
+        assertNotNull(deserialized)
+        assertEquals(SnapshotManifest.VERSION_V2, deserialized!!.version)
+        assertEquals(recipeId, deserialized.notes[0].recipeBlobId)
+        assertEquals("", deserialized.notes[0].blobId)
+        assertEquals(mediaId, deserialized.media[0].blobId)
     }
 
     @Test
