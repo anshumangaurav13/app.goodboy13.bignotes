@@ -11,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,17 +27,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import app.goodboy13.bignotes.ui.components.AcFilledBarScrubber
 import app.goodboy13.bignotes.ui.components.AcHairlineHorizontal
 import app.goodboy13.bignotes.ui.components.AcOverlaySurface
-import app.goodboy13.bignotes.ui.components.AcSectionLabel
 import app.goodboy13.bignotes.ui.theme.AcTheme
 import app.goodboy13.bignotes.ui.theme.AcTokens
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.InkColorItem
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import app.goodboy13.bignotes.ui.theme.tactilePress
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private val FLYOUT_STROKE_SIZES = listOf(2f, 3f, 5f, 7f, 9f, 17f)
@@ -48,7 +44,7 @@ val ERASER_SIZES = listOf(16f, 24f, 36f, 48f, 64f, 80f)
  * Crisp Hairline + Micro-Lift color & size popover (v1.0):
  * - Zero backdrop blur, zero dim backdrop
  * - Concentric 6dp outer / 4dp pad / 2dp inner geometry
- * - Filled bar scrubber for continuous fine width/radius control
+ * - Preset swatches and stroke/eraser sizes with no text labels or sliders
  */
 @Composable
 fun RadialColorSizeFlyout(
@@ -78,8 +74,9 @@ fun RadialColorSizeFlyout(
     val anchorGapPx = with(density) { 30.dp.toPx() }
 
     var boxSizePx by remember { mutableStateOf(IntSize.Zero) }
-    val fallbackWidthPx = with(density) { 232.dp.toPx() }
-    val fallbackHeightPx = with(density) { (if (isEraser) 118.dp else 172.dp).toPx() }
+    val popoverWidthDp = 244.dp
+    val fallbackWidthPx = with(density) { popoverWidthDp.toPx() }
+    val fallbackHeightPx = with(density) { (if (isEraser) 44.dp else 89.dp).toPx() }
     val bw = if (boxSizePx.width > 0) boxSizePx.width.toFloat() else fallbackWidthPx
     val bh = if (boxSizePx.height > 0) boxSizePx.height.toFloat() else fallbackHeightPx
 
@@ -126,20 +123,15 @@ fun RadialColorSizeFlyout(
                 shape = AcTokens.ShapeOuter,
                 color = palette.surface1,
                 elevation = AcTokens.OverlayElevation,
-                modifier = Modifier.width(232.dp)
+                modifier = Modifier.width(popoverWidthDp)
             ) {
                 Column(
-                    modifier = Modifier.padding(AcTokens.PadContainer + 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(AcTokens.PadContainer),
+                    verticalArrangement = Arrangement.spacedBy(AcTokens.PadContainer)
                 ) {
                     if (!isEraser) {
-                        AcSectionLabel(text = "Ink Swatch")
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AcTokens.ShapeOuter)
-                                .background(palette.surface2)
-                                .padding(AcTokens.PadContainer),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -157,13 +149,9 @@ fun RadialColorSizeFlyout(
                         }
 
                         AcHairlineHorizontal()
-                        AcSectionLabel(text = "Stroke Width")
+
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AcTokens.ShapeOuter)
-                                .background(palette.surface2)
-                                .padding(AcTokens.PadContainer),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -179,23 +167,9 @@ fun RadialColorSizeFlyout(
                                 )
                             }
                         }
-
-                        AcFilledBarScrubber(
-                            label = "Fine Width",
-                            formattedValue = String.format(Locale.US, "%.1fpx", strokeSize),
-                            value = strokeSize,
-                            valueRange = 1f..28f,
-                            onValueChange = onStrokeSizeChange,
-                            height = 36.dp
-                        )
                     } else {
-                        AcSectionLabel(text = "Eraser Diameter")
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AcTokens.ShapeOuter)
-                                .background(palette.surface2)
-                                .padding(AcTokens.PadContainer),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -211,14 +185,6 @@ fun RadialColorSizeFlyout(
                                 )
                             }
                         }
-                        AcFilledBarScrubber(
-                            label = "Radius",
-                            formattedValue = String.format(Locale.US, "%.0fpx", eraserRadius),
-                            value = eraserRadius,
-                            valueRange = 10f..100f,
-                            onValueChange = onEraserRadiusChange,
-                            height = 36.dp
-                        )
                     }
                 }
             }
@@ -240,7 +206,7 @@ private fun ColorSwatchTile(
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(AcTokens.ControlHeightDesktop)
             .tactilePress(isPressed = isPressed, reducedMotion = reducedMotion)
             .clip(AcTokens.ShapeInner)
             .background(color)
@@ -281,7 +247,7 @@ private fun SizePresetTile(
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(AcTokens.ControlHeightDesktop)
             .tactilePress(isPressed = isPressed, reducedMotion = reducedMotion)
             .clip(AcTokens.ShapeInner)
             .background(if (isSelected) palette.surface0 else palette.surface3)

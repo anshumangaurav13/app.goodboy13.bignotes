@@ -446,7 +446,7 @@ fun FloatingNoteToolbar(
             )
         }
 
-        // Crisp hairline color + size + bottom-bar scrubber popover
+        // Crisp hairline color + size preset popover
         val effectiveAnchor = if (isRadialOpen && colorAnchor != Offset.Zero && activeTool == ActiveTool.LASSO) {
             colorAnchor
         } else lastValidAnchor
@@ -694,36 +694,23 @@ private fun ToolRailContent(
         val palette = AcTheme.palette
         Box(
             modifier = Modifier
-                .width(if (isHorizontal) 46.dp else 48.dp)
-                .height(40.dp)
+                .width(if (isHorizontal) 36.dp else 48.dp)
+                .height(if (isHorizontal) 40.dp else 32.dp)
                 .clip(AcTokens.ShapeInner)
                 .clickable(onClick = onToggleRadial)
                 .onGloballyPositioned { coords ->
                     val b = coords.boundsInRoot()
                     onColorAnchor(Offset(b.left + b.width * 0.5f, b.top + b.height * 0.5f))
-                }
-                .padding(horizontal = 2.dp, vertical = 3.dp),
+                },
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clip(AcTokens.ShapeInner)
-                        .background(activeColor)
-                        .border(1.dp, palette.hairline, AcTokens.ShapeInner)
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = "COLOR",
-                    style = AcType.railMicroLabel.copy(fontSize = 8.5.sp),
-                    color = palette.inkMuted,
-                    maxLines = 1
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(AcTokens.ShapeInner)
+                    .background(activeColor)
+                    .border(1.dp, palette.hairline, AcTokens.ShapeInner)
+            )
         }
 
         CadToolButton(
