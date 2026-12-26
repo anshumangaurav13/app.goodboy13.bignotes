@@ -145,14 +145,14 @@ class PageSeparatorRenderer {
 
         GLES30.glUseProgram(programId)
 
-        // Determine high-contrast line color based on paper luminance
+        // Determine warm hairline separator color based on paper luminance (zero cold blue-grays)
         val lum = paperColor.r * 0.299f + paperColor.g * 0.587f + paperColor.b * 0.114f
         val (r, g, b, alpha) = if (lum > 0.5f) {
-            // Light paper (white, cream, sepia): prominent deep slate-indigo guideline
-            floatArrayOf(0.28f, 0.34f, 0.46f, 0.75f)
+            // Alabaster Stone warm hairline (#8C877E subtle muted stone)
+            floatArrayOf(0.549f, 0.529f, 0.494f, 0.55f)
         } else {
-            // Dark paper (dark, dracula, everforest): prominent bright cool silver guideline
-            floatArrayOf(0.76f, 0.82f, 0.94f, 0.75f)
+            // Warm Charcoal hairline (#5C5953 warm stone)
+            floatArrayOf(0.549f, 0.529f, 0.494f, 0.45f)
         }
 
         // Premultiplied alpha for standard GL_ONE, GL_ONE_MINUS_SRC_ALPHA

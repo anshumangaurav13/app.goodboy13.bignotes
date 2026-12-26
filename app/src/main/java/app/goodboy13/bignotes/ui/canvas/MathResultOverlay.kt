@@ -5,31 +5,37 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.goodboy13.bignotes.core.gl.SketchCanvasView
 import app.goodboy13.bignotes.core.math.model.MathOverlayState
 import app.goodboy13.bignotes.core.math.model.MathResult
+import app.goodboy13.bignotes.ui.components.AcIconButton
+import app.goodboy13.bignotes.ui.components.AcOverlaySurface
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 
 /**
- * Floating interactive card displaying the evaluated mathematical expression and result
- * anchored to the selection bounds in canvas screen space.
+ * Anchored Math Result card (v1.0):
+ * Crisp 1dp hairline + low-alpha micro-lift shadow, zero backdrop blur,
+ * JetBrains Mono expression & tabular result.
  */
 @Composable
 fun MathResultOverlay(
@@ -41,6 +47,7 @@ fun MathResultOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = AcTheme.palette
     val reducedMotion = rememberReducedMotion()
     var lastOverlayState by remember { mutableStateOf<MathOverlayState?>(null) }
     if (overlayState != null) {
@@ -49,7 +56,6 @@ fun MathResultOverlay(
 
     val activeState = overlayState ?: lastOverlayState
     val isVisible = overlayState != null && canvasView != null
-
     if (activeState == null || canvasView == null) return
 
     @Suppress("UNUSED_VARIABLE")
@@ -65,20 +71,13 @@ fun MathResultOverlay(
     val top = minOf(sTop, sBottom)
     val bottom = maxOf(sTop, sBottom)
 
-    val cardHeightDp = 76.dp
+    val cardHeightDp = 68.dp
     val cardHeightPx = with(density) { cardHeightDp.toPx() }
-
-    // Position above the equation if space allows, otherwise below
-    val targetY = if (top > cardHeightPx + 20f) {
-        top - cardHeightPx - 12f
-    } else {
-        bottom + 12f
-    }
+    val targetY = if (top > cardHeightPx + 16f) top - cardHeightPx - 10f else bottom + 10f
 
     val centerX = (left + right) * 0.5f
-    val cardWidthDp = 280.dp
-    val cardHalfWidthPx = with(density) { (cardWidthDp / 2).toPx() }
-    val targetX = centerX - cardHalfWidthPx
+    val cardWidthDp = 296.dp
+    val targetX = centerX - with(density) { (cardWidthDp / 2).toPx() }
 
     val minXDp = 12.dp
     val maxXDp = (screenConfig.screenWidthDp.dp - cardWidthDp - 12.dp).coerceAtLeast(12.dp)
@@ -87,16 +86,16 @@ fun MathResultOverlay(
 
     AnimatedVisibility(
         visible = isVisible,
-        enter = fadeIn(BigNotesMotion.enterTween(170, reducedMotion)) +
-            scaleIn(initialScale = 0.92f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
-        exit = fadeOut(BigNotesMotion.exitTween(130, reducedMotion)) +
-            scaleOut(targetScale = 0.95f, animationSpec = BigNotesMotion.exitTween(130, reducedMotion)),
+        enter = fadeIn(BigNotesMotion.enterTween(reducedMotion = reducedMotion)) +
+            scaleIn(initialScale = 0.97f, animationSpec = BigNotesMotion.enterTween(reducedMotion = reducedMotion)),
+        exit = fadeOut(BigNotesMotion.exitTween(reducedMotion = reducedMotion)) +
+            scaleOut(targetScale = 0.98f, animationSpec = BigNotesMotion.exitTween(reducedMotion = reducedMotion)),
         modifier = modifier.offset(x = clampedXDp, y = clampedYDp)
     ) {
-        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
-            shape = RoundedCornerShape(18.dp),
-            elevation = 10.dp,
-            alpha = 0.95f,
+        AcOverlaySurface(
+            shape = AcTokens.ShapeOuter,
+            color = palette.surface1,
+            elevation = AcTokens.OverlayElevation,
             modifier = Modifier
                 .width(cardWidthDp)
                 .height(cardHeightDp)
@@ -105,7 +104,7 @@ fun MathResultOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
@@ -115,77 +114,67 @@ fun MathResultOverlay(
                         is MathResult.Success -> {
                             Text(
                                 text = activeState.expression,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                maxLines = 1
+                                style = AcType.monoTelemetry.copy(fontSize = 11.sp),
+                                color = palette.inkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "= ${result.formattedResult}",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1
+                                style = AcType.monoReadout.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         is MathResult.Error -> {
                             Text(
-                                text = activeState.expression.ifEmpty { "Math Error" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
-                                maxLines = 1
+                                text = activeState.expression.ifEmpty { "MATH ERROR" },
+                                style = AcType.monoTelemetry.copy(fontSize = 11.sp),
+                                color = palette.danger.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = result.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1
+                                fontSize = 12.5.sp,
+                                color = palette.danger,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                // Action Buttons
-                if (activeState.result is MathResult.Success) {
-                    FilledTonalIconButton(
-                        onClick = onInsertAnswer,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Draw,
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (activeState.result is MathResult.Success) {
+                        AcIconButton(
+                            icon = Icons.Default.Draw,
                             contentDescription = "Insert as Ink",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            onClick = onInsertAnswer,
+                            size = 34.dp,
+                            iconSize = 16.dp,
+                            tint = palette.accent,
+                            modifier = Modifier.background(palette.surface3, AcTokens.ShapeInner)
                         )
-                    }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    IconButton(
-                        onClick = onCopyAnswer,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
+                        AcIconButton(
+                            icon = Icons.Default.ContentCopy,
                             contentDescription = "Copy Result",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            onClick = onCopyAnswer,
+                            size = 34.dp,
+                            iconSize = 16.dp,
+                            tint = palette.inkMuted
                         )
                     }
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
+                    AcIconButton(
+                        icon = Icons.Default.Close,
                         contentDescription = "Dismiss",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.size(18.dp)
+                        onClick = onDismiss,
+                        size = 34.dp,
+                        iconSize = 16.dp,
+                        tint = palette.inkSubtle
                     )
                 }
             }

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#0B0F19</color>
-    <color name="solarized_base3">#FDF6E3</color>
+    <color name="ic_launcher_background">#141413</color>
+    <color name="ac_alabaster_base">#FAF9F6</color>
+    <color name="ac_charcoal_base">#141413</color>
+    <color name="ac_accent_light">#0A66C2</color>
+    <color name="ac_accent_dark">#2574D4</color>
 </resources>

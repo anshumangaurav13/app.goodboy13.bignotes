@@ -4,16 +4,48 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixNormal
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -92,12 +124,20 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.goodboy13.bignotes.ui.components.AcToastHost
+import app.goodboy13.bignotes.ui.components.CommandPaletteItem
+import app.goodboy13.bignotes.ui.components.CommandPaletteOverlay
+import app.goodboy13.bignotes.ui.components.rememberAcToastController
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.BigNotesTheme
+import app.goodboy13.bignotes.ui.theme.CustomIcons
 import app.goodboy13.bignotes.ui.theme.InkPalette
 import app.goodboy13.bignotes.ui.theme.ThemeConfig
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import app.goodboy13.bignotes.ui.toolbar.DockEdge
+import app.goodboy13.bignotes.ui.toolbar.DockedStatusBar
 import app.goodboy13.bignotes.ui.toolbar.FloatingNoteHeader
 import app.goodboy13.bignotes.ui.toolbar.FloatingNoteToolbar
 import kotlin.math.roundToInt
@@ -129,8 +169,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             val prefs = remember { context.getSharedPreferences("bignotes_prefs", android.content.Context.MODE_PRIVATE) }
-            val savedIsDark = remember { prefs.getBoolean("is_dark_mode", false) }
-            var themeConfig by remember { mutableStateOf(ThemeConfig(isDark = savedIsDark)) }
+            val systemIsDark = isSystemInDarkTheme()
+            var hasExplicitTheme by remember { mutableStateOf(prefs.contains("is_dark_mode")) }
+            var themeConfig by remember {
+                val initialDark = if (prefs.contains("is_dark_mode")) prefs.getBoolean("is_dark_mode", false) else systemIsDark
+                mutableStateOf(ThemeConfig(isDark = initialDark))
+            }
+            LaunchedEffect(systemIsDark, hasExplicitTheme) {
+                if (!hasExplicitTheme) {
+                    themeConfig = ThemeConfig(isDark = systemIsDark)
+                }
+            }
 
             val configuration = LocalConfiguration.current
             val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -138,31 +187,36 @@ class MainActivity : ComponentActivity() {
             var isSidebarVisible by remember { mutableStateOf(savedSidebarVisible) }
 
             BigNotesTheme(themeConfig = themeConfig) {
-                val toolbarColor = MaterialTheme.colorScheme.surface
+                val palette = AcTheme.palette
+                val toolbarColor = palette.surface1
                 val view = LocalView.current
 
-                // Fullscreen toggle & System bar styling (status bar + navbar matching toolbar color)
+                // Fullscreen toggle & System bar styling matching Alabaster & Charcoal ramp
                 DisposableEffect(isSidebarVisible, themeConfig) {
-                    val window = (view.context as? Activity)?.window
+                    val componentActivity = view.context as? ComponentActivity
+                    val window = componentActivity?.window
                     if (window != null && !view.isInEditMode) {
+                        val barColorInt = toolbarColor.toArgb()
+                        val style = if (themeConfig.isDark) {
+                            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                        }
+                        val navStyle = if (themeConfig.isDark) {
+                            SystemBarStyle.dark(barColorInt)
+                        } else {
+                            SystemBarStyle.light(barColorInt, barColorInt)
+                        }
+                        componentActivity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = navStyle)
+
                         val insetsController = WindowCompat.getInsetsController(window, view)
                         insetsController.systemBarsBehavior =
                             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                         insetsController.isAppearanceLightStatusBars = !themeConfig.isDark
                         insetsController.isAppearanceLightNavigationBars = !themeConfig.isDark
 
-                        val barColorInt = toolbarColor.toArgb()
-                        window.statusBarColor = android.graphics.Color.TRANSPARENT
-                        window.navigationBarColor = barColorInt
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            window.isNavigationBarContrastEnforced = false
-                            window.isStatusBarContrastEnforced = false
-                        }
-
-                        // Auto-hide navigation bar ALWAYS
                         insetsController.hide(WindowInsetsCompat.Type.navigationBars())
 
-                        // Toggle status bar based on sidebar visibility
                         if (isSidebarVisible) {
                             insetsController.show(WindowInsetsCompat.Type.statusBars())
                         } else {
@@ -175,11 +229,12 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(toolbarColor)
+                        .background(palette.surface0)
                 ) {
                     BigNotesMainScreen(
                         themeConfig = themeConfig,
                         onThemeConfigChange = { newConfig ->
+                            hasExplicitTheme = true
                             themeConfig = newConfig
                             prefs.edit()
                                 .putBoolean("is_dark_mode", newConfig.isDark)
@@ -209,6 +264,8 @@ fun BigNotesMainScreen(
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     val context = LocalContext.current
+    val toastController = rememberAcToastController()
+    var showCommandPalette by remember { mutableStateOf(false) }
     val prefs = remember { context.getSharedPreferences("bignotes_prefs", android.content.Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
     val noteStorageManager = remember { NoteStorageManager(context) }
@@ -261,11 +318,11 @@ fun BigNotesMainScreen(
         mutableStateOf(prefs.getBoolean("show_page_separators", true))
     }
     var gridConfig by remember {
-        val enabled = prefs.getBoolean("grid_enabled", false)
+        val enabled = prefs.getBoolean("grid_enabled", true)
         val styleStr = prefs.getString("grid_style", GridStyle.DOTS.name) ?: GridStyle.DOTS.name
         val style = try { GridStyle.valueOf(styleStr) } catch (e: Exception) { GridStyle.DOTS }
         val spacing = prefs.getFloat("grid_spacing", 48f)
-        val opacity = prefs.getFloat("grid_opacity", 0.25f)
+        val opacity = prefs.getFloat("grid_opacity", 0.35f)
         mutableStateOf(GridConfig(enabled = enabled, style = style, spacingPx = spacing, opacity = opacity))
     }
     var strictStylusMode by remember {
@@ -357,7 +414,7 @@ fun BigNotesMainScreen(
                 val folderName = withContext(Dispatchers.IO) {
                     BackupManager.getFolderDisplayName(context, uri)
                 }
-                Toast.makeText(context, "Backup folder set: $folderName", Toast.LENGTH_SHORT).show()
+                toastController.show("BACKUP FOLDER // $folderName")
             }
         }
     }
@@ -820,7 +877,7 @@ fun BigNotesMainScreen(
                     lastBackupTimestamp = now
                     prefs.edit().putLong("last_backup_timestamp", now).apply()
                 }
-                Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                toastController.show(result.message, error = !result.success)
             }
         }
     }
@@ -886,7 +943,7 @@ fun BigNotesMainScreen(
                         }
                         canvasReloadNonce++
                     }
-                    Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                    toastController.show(result.message, error = !result.success)
                 }
             }
         }
@@ -940,7 +997,7 @@ fun BigNotesMainScreen(
                         selectedNoteId = restored.id
                         canvasReloadNonce++
                     }
-                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                    toastController.show(result.message, error = !result.success)
                 }
             }
         }
@@ -1170,26 +1227,35 @@ fun BigNotesMainScreen(
         isFoldersVisible = isFoldersVisible
     )
 
-    val drawerProgress by animateFloatAsState(
+    val drawerProgressRaw by animateFloatAsState(
         targetValue = if (isSidebarVisible) 1f else 0f,
-        animationSpec = if (isSidebarVisible) {
-            BigNotesMotion.enterTween(BigNotesMotion.STANDARD_MS, reducedMotion)
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
         } else {
-            BigNotesMotion.exitTween(180, reducedMotion)
+            tween(
+                durationMillis = if (isSidebarVisible) BigNotesMotion.BASE_MS else BigNotesMotion.FAST_MS,
+                easing = BigNotesMotion.EaseSettle
+            )
         },
         label = "sidebarDrawerProgress"
     )
-    val foldersProgress by animateFloatAsState(
+    val drawerProgress = drawerProgressRaw.coerceIn(0f, 1f)
+    val foldersProgressRaw by animateFloatAsState(
         targetValue = if (isFoldersVisible) 1f else 0f,
-        animationSpec = BigNotesMotion.enterTween(BigNotesMotion.STANDARD_MS, reducedMotion),
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            tween(durationMillis = BigNotesMotion.BASE_MS, easing = BigNotesMotion.EaseSettle)
+        },
         label = "sidebarFoldersProgress"
     )
+    val foldersProgress = foldersProgressRaw.coerceIn(0f, 1f)
 
     val currentTotalSidebarWidthPx = folderWidthPx * foldersProgress + noteWidthPx
-    val animatedSidebarWidthPx = currentTotalSidebarWidthPx * drawerProgress
+    val animatedSidebarWidthPx = (currentTotalSidebarWidthPx * drawerProgress).coerceAtLeast(0f)
     val animatedSidebarWidthDp = with(density) { animatedSidebarWidthPx.toDp() }
     val effectiveChromeSidebarOffsetPx = if (pushCanvasChrome) animatedSidebarWidthPx else 0f
-    val effectiveChromeSidebarOffsetDp = with(density) { effectiveChromeSidebarOffsetPx.toDp() }
+    val effectiveChromeSidebarOffsetDp = with(density) { effectiveChromeSidebarOffsetPx.toDp() }.coerceAtLeast(0.dp)
     var headerRightPx by remember { mutableFloatStateOf(0f) }
     var headerBottomPx by remember { mutableFloatStateOf(0f) }
 
@@ -1198,20 +1264,197 @@ fun BigNotesMainScreen(
     if (statusBarTopPx > 0) {
         lastKnownStatusBarHeightDp = with(density) { statusBarTopPx.toDp() }
     }
-    val animatedStatusBarDp by animateDpAsState(
+    val animatedStatusBarDpRaw by animateDpAsState(
         targetValue = if (isSidebarVisible) lastKnownStatusBarHeightDp else 0.dp,
-        animationSpec = if (isSidebarVisible) {
-            BigNotesMotion.enterTween(BigNotesMotion.STANDARD_MS, reducedMotion)
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
         } else {
-            BigNotesMotion.exitTween(180, reducedMotion)
+            tween(
+                durationMillis = if (isSidebarVisible) BigNotesMotion.BASE_MS else BigNotesMotion.FAST_MS,
+                easing = BigNotesMotion.EaseSettle
+            )
         },
         label = "statusBarHeight"
     )
+    val animatedStatusBarDp = animatedStatusBarDpRaw.coerceAtLeast(0.dp)
 
     val animatedTopOffsetPx = with(density) { animatedStatusBarDp.toPx() }
 
+    val savedDockEdgeName = remember(prefs) {
+        prefs.getString("floating_toolbar_edge", DockEdge.TOP.name) ?: DockEdge.TOP.name
+    }
+    val savedDockEdge = remember(savedDockEdgeName) {
+        try { DockEdge.valueOf(savedDockEdgeName) } catch (_: Exception) { DockEdge.TOP }
+    }
+    val savedPosFraction = remember(prefs) {
+        prefs.getFloat("floating_toolbar_pos_fraction", 0.5f)
+    }
+    val savedIsCollapsed = remember(prefs) {
+        prefs.getBoolean("floating_toolbar_collapsed", false)
+    }
+    var activeRailEdge by remember { mutableStateOf(savedDockEdge) }
+    var activeRailThicknessDp by remember { mutableStateOf(50.dp) }
+    val statusBarBottomPx = with(density) { AcTokens.StatusBarHeight.toPx() }
+    // Toolbar is floating (never attached), so canvas viewport offsets only account for docked sidebar + top header
+    val canvasViewOffsetX = animatedSidebarWidthPx
+    val canvasViewOffsetY = maxOf(animatedTopOffsetPx, headerBottomPx)
+    val isSavingNow = isBackupInProgress || dirtyNoteIds.isNotEmpty()
+
+    val toggleGridShortcut: () -> Unit = {
+        val next = gridConfig.copy(enabled = !gridConfig.enabled)
+        gridConfig = next
+        canvasView?.gridConfig = next
+        prefs.edit().putBoolean("grid_enabled", next.enabled).apply()
+        toastController.show(if (next.enabled) "GRID // ${next.style.displayName.uppercase()}" else "GRID // OFF")
+    }
+
+    val openExportForCurrent: () -> Unit = {
+        if (currentNote != null) {
+            exportTargetNote = currentNote
+            showExportDialog = true
+        } else {
+            toastController.show("NO ACTIVE NOTE // EXPORT UNAVAILABLE", error = true)
+        }
+    }
+
+    val commandItems = remember(
+        folders, allNotes, activeTool, isSidebarVisible, isFoldersVisible,
+        gridConfig, showPageSeparators, themeConfig.isDark, canUndo, canRedo, isCanvasEnabled
+    ) {
+        val list = mutableListOf<CommandPaletteItem>()
+        list += CommandPaletteItem("act_new_note", "Actions", "New Note", "Create note in active folder", Icons.AutoMirrored.Filled.NoteAdd, "⌘N") { createNewNote() }
+        list += CommandPaletteItem("act_new_folder", "Actions", "New Folder", "Create workspace folder", Icons.Default.CreateNewFolder) { createNewFolder() }
+        if (isCanvasEnabled) {
+            if (canUndo) {
+                list += CommandPaletteItem("act_undo", "Actions", "Undo", null, Icons.AutoMirrored.Filled.Undo, "⌘Z") { canvasView?.undo() }
+            }
+            if (canRedo) {
+                list += CommandPaletteItem("act_redo", "Actions", "Redo", null, Icons.AutoMirrored.Filled.Redo, "⇧⌘Z") { canvasView?.redo() }
+            }
+            list += CommandPaletteItem("act_img", "Actions", "Insert Image", "Attach photo to canvas", Icons.Default.AddPhotoAlternate) {
+                pendingPhotoNoteId = currentActiveNoteId
+                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            list += CommandPaletteItem("act_zoom_reset", "Actions", "Reset Zoom (100%)", null, Icons.Default.ZoomOutMap, "⌘0") { canvasView?.resetZoom() }
+            list += CommandPaletteItem("act_export", "Actions", "Export Note (PDF / Markdown)", null, Icons.Default.IosShare, "⌘E") { openExportForCurrent() }
+        }
+        list += CommandPaletteItem("tool_ink", "Tools", "Fountain Pen", "Wet ink with capillary bleed", CustomIcons.FountainPen, "1") { activeTool = ActiveTool.FOUNTAIN_PEN; canvasView?.activeTool = ActiveTool.FOUNTAIN_PEN }
+        list += CommandPaletteItem("tool_pencil", "Tools", "Pencil", "Textured graphite", CustomIcons.Pencil, "2") { activeTool = ActiveTool.PENCIL; canvasView?.activeTool = ActiveTool.PENCIL }
+        list += CommandPaletteItem("tool_hl", "Tools", "Highlighter", "Broad chisel tint", CustomIcons.Highlighter, "3") { activeTool = ActiveTool.HIGHLIGHTER; canvasView?.activeTool = ActiveTool.HIGHLIGHTER }
+        list += CommandPaletteItem("tool_eraser", "Tools", "Precision Eraser", "Partial stroke erase", Icons.Default.AutoFixNormal, "E") { activeTool = ActiveTool.PRECISION_ERASER; canvasView?.activeTool = ActiveTool.PRECISION_ERASER }
+        list += CommandPaletteItem("tool_strk_eraser", "Tools", "Whole-Stroke Eraser", "Delete touched stroke", Icons.Default.DeleteSweep) { activeTool = ActiveTool.WHOLE_STROKE_ERASER; canvasView?.activeTool = ActiveTool.WHOLE_STROKE_ERASER }
+        list += CommandPaletteItem("tool_lasso", "Tools", "Lasso Selection", "Move, copy text, solve math", Icons.Default.Gesture, "L") { activeTool = ActiveTool.LASSO; canvasView?.activeTool = ActiveTool.LASSO }
+        list += CommandPaletteItem("view_sidebar", "View", if (isSidebarVisible) "Hide Sidebar" else "Show Sidebar", null, Icons.AutoMirrored.Filled.ViewSidebar, "⌘B") { onToggleSidebar() }
+        list += CommandPaletteItem("view_folders", "View", if (isFoldersVisible) "Hide Folders Column" else "Show Folders Column", null, Icons.Default.FolderOpen) {
+            val next = !isFoldersVisible
+            isFoldersVisible = next
+            prefs.edit().putBoolean("is_folders_visible", next).apply()
+        }
+        list += CommandPaletteItem("view_grid", "View", if (gridConfig.enabled) "Hide Dot Grid" else "Show Dot Grid", "Toggle warm dot-matrix background", Icons.Default.GridOn, "G") { toggleGridShortcut() }
+        list += CommandPaletteItem("view_sep", "View", if (showPageSeparators) "Hide Page Separators" else "Show Page Separators", null, Icons.Default.HorizontalRule) {
+            val next = !showPageSeparators
+            showPageSeparators = next
+            canvasView?.showPageSeparators = next
+            prefs.edit().putBoolean("show_page_separators", next).apply()
+        }
+        list += CommandPaletteItem(
+            "view_theme",
+            "View",
+            if (themeConfig.isDark) "Switch to Alabaster Stone (Light)" else "Switch to Warm Charcoal (Dark)",
+            "Dual-mode tonal theme",
+            if (themeConfig.isDark) Icons.Default.LightMode else Icons.Default.DarkMode
+        ) {
+            onThemeConfigChange(themeConfig.copy(isDark = !themeConfig.isDark))
+        }
+        list += CommandPaletteItem("cfg_settings", "Settings", "Open Settings", "Pen, ink, grid, gestures & backup", Icons.Default.Settings, "⌘,") {
+            activeSettingsCategory = null
+            showSettingsDialog = true
+        }
+        if (backupFolderUriString != null) {
+            list += CommandPaletteItem("cfg_timeline", "Settings", "Backup Timeline", "Inspect & restore snapshots", Icons.Default.Restore) {
+                showTimelineDialog = true
+            }
+        }
+        allNotes.take(40).forEach { note ->
+            val fName = folders.find { it.id == note.folderId }?.name ?: "Folder"
+            list += CommandPaletteItem(
+                id = "note_${note.id}",
+                group = "Notes",
+                title = note.title,
+                subtitle = fName.uppercase(),
+                icon = Icons.Default.Description,
+                keywords = "open jump note $fName"
+            ) {
+                if (folders.any { it.id == note.folderId }) {
+                    flushSaveNow(activeCanvasNote?.id)
+                    activeCanvasNote?.id?.let { cid ->
+                        canvasView?.let { v ->
+                            noteStrokes[cid] = v.renderer.getCommittedStrokes()
+                            noteImages[cid] = v.getImages()
+                        }
+                    }
+                    selectedFolderId = note.folderId
+                    selectedNoteId = note.id
+                }
+            }
+        }
+        list
+    }
+
+    val activeNotePageCount = remember(currentNote, selectedPdfPageFormat, selectedPdfMargin, noteStrokes.size) {
+        val note = currentNote ?: return@remember 1
+        val inMem = noteStrokes[note.id]
+        if (inMem != null && inMem.isNotEmpty()) {
+            app.goodboy13.bignotes.core.export.PdfPagePaginator.paginate(inMem, selectedPdfPageFormat, marginPt = selectedPdfMargin.marginPt).size
+        } else {
+            val worldH = app.goodboy13.bignotes.core.export.PdfPagePaginator.getWorldPageHeight(selectedPdfPageFormat, selectedPdfMargin.marginPt)
+            if (note.maxY <= 0f || note.strokeCount == 0) 1 else kotlin.math.max(1, kotlin.math.ceil(note.maxY / worldH).toInt())
+        }
+    }
+
     Box(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val mod = event.isCtrlPressed || event.isMetaPressed
+                if (event.key == Key.Escape && showCommandPalette) {
+                    showCommandPalette = false
+                    return@onPreviewKeyEvent true
+                }
+                if (mod) {
+                    when (event.key) {
+                        Key.K -> { showCommandPalette = !showCommandPalette; true }
+                        Key.B -> { onToggleSidebar(); true }
+                        Key.Z -> {
+                            if (isCanvasEnabled) {
+                                if (event.isShiftPressed) canvasView?.redo() else canvasView?.undo()
+                            }
+                            true
+                        }
+                        Key.Y -> { if (isCanvasEnabled) canvasView?.redo(); true }
+                        Key.N -> { createNewNote(); true }
+                        Key.Comma -> { activeSettingsCategory = null; showSettingsDialog = true; true }
+                        Key.E -> { openExportForCurrent(); true }
+                        Key.Zero -> { if (isCanvasEnabled) canvasView?.resetZoom(); true }
+                        else -> false
+                    }
+                } else false
+            }
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || showCommandPalette || showSettingsDialog || showExportDialog || showTimelineDialog) {
+                    return@onKeyEvent false
+                }
+                when (event.key) {
+                    Key.One -> { activeTool = ActiveTool.FOUNTAIN_PEN; canvasView?.activeTool = ActiveTool.FOUNTAIN_PEN; true }
+                    Key.Two -> { activeTool = ActiveTool.PENCIL; canvasView?.activeTool = ActiveTool.PENCIL; true }
+                    Key.Three -> { activeTool = ActiveTool.HIGHLIGHTER; canvasView?.activeTool = ActiveTool.HIGHLIGHTER; true }
+                    Key.E -> { activeTool = ActiveTool.PRECISION_ERASER; canvasView?.activeTool = ActiveTool.PRECISION_ERASER; true }
+                    Key.L -> { activeTool = ActiveTool.LASSO; canvasView?.activeTool = ActiveTool.LASSO; true }
+                    Key.G -> { toggleGridShortcut(); true }
+                    else -> false
+                }
+            }
     ) {
         // 1. Permanent Full-Screen Canvas Engine (SurfaceView NEVER resizes, NEVER reallocates -> ZERO flicker!)
         BigNotesCanvasView(
@@ -1223,8 +1466,8 @@ fun BigNotesMainScreen(
             hoverCursorEnabled = hoverCursorEnabled,
             hoverCursorOrientation = hoverCursorOrientation,
             basePageWidth = CANONICAL_PAGE_WIDTH,
-            viewOffsetX = animatedSidebarWidthPx,
-            viewOffsetY = animatedTopOffsetPx,
+            viewOffsetX = canvasViewOffsetX,
+            viewOffsetY = canvasViewOffsetY,
             bezierConfig = pressureBezierConfig,
             velocityBezierConfig = velocityBezierConfig,
             strokeStabilizationEnabled = strokeStabilizationEnabled,
@@ -1267,8 +1510,8 @@ fun BigNotesMainScreen(
                 boundView.renderer.currentPaletteIndex = activeColor.slotIndex
                 boundView.renderer.currentBaseWidth = strokeSize
                 boundView.renderer.basePageWidth = CANONICAL_PAGE_WIDTH
-                boundView.renderer.viewOffsetX = animatedSidebarWidthPx
-                boundView.renderer.viewOffsetY = animatedTopOffsetPx
+                boundView.renderer.viewOffsetX = canvasViewOffsetX
+                boundView.renderer.viewOffsetY = canvasViewOffsetY
                 boundView.renderer.showPageSeparators = showPageSeparators
                 boundView.gridConfig = gridConfig
                 boundView.strictStylusMode = strictStylusMode
@@ -1319,9 +1562,9 @@ fun BigNotesMainScreen(
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             val clip = ClipData.newPlainText("Handwritten Note", text)
                             clipboard.setPrimaryClip(clip)
-                            Toast.makeText(context, "Copied: \"$text\"", Toast.LENGTH_SHORT).show()
+                            toastController.show("COPIED // \"$text\"")
                         } else {
-                            Toast.makeText(context, "No text recognized in selection", Toast.LENGTH_SHORT).show()
+                            toastController.show("NO TEXT RECOGNIZED")
                         }
                     }
                 }
@@ -1338,13 +1581,13 @@ fun BigNotesMainScreen(
                         }
 
                         if (rawText.isBlank()) {
-                            Toast.makeText(context, "No handwriting recognized to solve", Toast.LENGTH_SHORT).show()
+                            toastController.show("NO HANDWRITING RECOGNIZED")
                             return@launch
                         }
 
                         val normalized = MathNormalizer.normalize(rawText)
                         if (normalized.isBlank()) {
-                            Toast.makeText(context, "No mathematical expression found in \"$rawText\"", Toast.LENGTH_SHORT).show()
+                            toastController.show("NO MATH IN \"$rawText\"")
                             return@launch
                         }
 
@@ -1407,7 +1650,7 @@ fun BigNotesMainScreen(
 
                     canvasView?.insertStrokes(generatedStrokes, selectAfterAdd = false)
                     activeMathOverlayState = null
-                    Toast.makeText(context, "Inserted \"$insertText\"", Toast.LENGTH_SHORT).show()
+                    toastController.show("INSERTED // $insertText")
                 }
             },
             onCopyMathAnswer = {
@@ -1416,7 +1659,7 @@ fun BigNotesMainScreen(
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val clip = ClipData.newPlainText("Math Result", overlay.result.formattedResult)
                     clipboard.setPrimaryClip(clip)
-                    Toast.makeText(context, "Copied: ${overlay.result.formattedResult}", Toast.LENGTH_SHORT).show()
+                    toastController.show("COPIED // ${overlay.result.formattedResult}")
                 }
             },
             onDismissMathOverlay = {
@@ -1425,8 +1668,7 @@ fun BigNotesMainScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Floating Note Header (Pure Apple top-left frosted pill for sidebar toggle & note title)
-        val headerMaxWidthDp = (configuration.screenWidthDp.dp - effectiveChromeSidebarOffsetDp - 24.dp).coerceAtLeast(160.dp)
+        // 2. Strictly Docked Top Header Chrome Bar (full-span, 1dp bottom hairline)
         FloatingNoteHeader(
             isSidebarVisible = isSidebarVisible,
             onToggleSidebar = onToggleSidebar,
@@ -1453,16 +1695,26 @@ fun BigNotesMainScreen(
                     }
                 }
             } else null,
+            isDarkMode = themeConfig.isDark,
+            onToggleDarkMode = {
+                onThemeConfigChange(themeConfig.copy(isDark = !themeConfig.isDark))
+            },
+            onOpenCommandPalette = { showCommandPalette = true },
+            onOpenExport = if (currentNote != null) openExportForCurrent else null,
+            onOpenSettings = {
+                activeSettingsCategory = null
+                showSettingsDialog = true
+            },
+            isSaving = isSavingNow,
             sidebarOffsetDp = effectiveChromeSidebarOffsetDp,
             statusBarHeightDp = animatedStatusBarDp,
-            maxWidthDp = headerMaxWidthDp,
             onBoundsMeasured = { right, bottom ->
                 headerRightPx = right
                 headerBottomPx = bottom
             }
         )
 
-        // 3. Collapsible Floating Inking Toolbar with Edge Docking, Live Tuning Popover & Adaptive Color/Size Box
+        // 3. Strictly Docked Edge Tool Rail with Stacked CAD Labels & Live Tuning Popover
         val isHighlighterActive = activeTool == ActiveTool.HIGHLIGHTER
         val rawPalette = if (isHighlighterActive) {
             InkPalette.getHighlighterColors()
@@ -1480,19 +1732,6 @@ fun BigNotesMainScreen(
             }
         }
         val currentColorIndex = if (isHighlighterActive) selectedHighlighterColorIndex else selectedColorIndex
-
-        val savedDockEdgeName = remember(prefs) {
-            prefs.getString("floating_toolbar_edge", DockEdge.TOP.name) ?: DockEdge.TOP.name
-        }
-        val savedDockEdge = remember(savedDockEdgeName) {
-            try { DockEdge.valueOf(savedDockEdgeName) } catch (e: Exception) { DockEdge.TOP }
-        }
-        val savedPosFraction = remember(prefs) {
-            prefs.getFloat("floating_toolbar_pos_fraction", 0.5f)
-        }
-        val savedIsCollapsed = remember(prefs) {
-            prefs.getBoolean("floating_toolbar_collapsed", false)
-        }
 
         FloatingNoteToolbar(
             activeTool = activeTool,
@@ -1586,6 +1825,11 @@ fun BigNotesMainScreen(
             statusBarHeightPx = animatedTopOffsetPx,
             headerReservedRightPx = headerRightPx,
             headerReservedBottomPx = headerBottomPx,
+            bottomBarHeightPx = statusBarBottomPx,
+            onRailThicknessChanged = { edge, thickness ->
+                activeRailEdge = edge
+                activeRailThicknessDp = thickness
+            },
             inkBleedConfig = inkBleedConfig,
             onInkBleedConfigChange = { newConfig ->
                 val clamped = newConfig.clamped()
@@ -1637,10 +1881,28 @@ fun BigNotesMainScreen(
             }
         )
 
-        // Dual Sidebar Overlay (smooth animated slide on top of canvas)
+        // 3.5. Strictly Docked Bottom Telemetry Status Bar HUD
+        DockedStatusBar(
+            activeTool = activeTool,
+            strokeSize = strokeSize,
+            eraserRadius = eraserRadius,
+            gridConfig = gridConfig,
+            zoomScale = zoomScale,
+            pageCount = activeNotePageCount,
+            isDarkMode = themeConfig.isDark,
+            isSaving = isSavingNow,
+            isCanvasEnabled = isCanvasEnabled,
+            onResetZoom = if (isCanvasEnabled) { { canvasView?.resetZoom() } } else null,
+            onToggleGrid = toggleGridShortcut,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = effectiveChromeSidebarOffsetDp.coerceAtLeast(0.dp))
+        )
+
+        // Dual Sidebar Docked Panel (zero floating corners, 1dp hairline boundary)
         if (!pushCanvasChrome && isSidebarVisible) {
             BackHandler(
-                enabled = !showSettingsDialog && !showTimelineDialog && !showExportDialog
+                enabled = !showSettingsDialog && !showTimelineDialog && !showExportDialog && !showCommandPalette
             ) {
                 onToggleSidebar()
             }
@@ -1650,7 +1912,7 @@ fun BigNotesMainScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f * drawerProgress))
+                        .background(Color.Transparent)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -1836,7 +2098,8 @@ fun BigNotesMainScreen(
                         if (note.maxY <= 0f || note.strokeCount == 0) 1 else kotlin.math.max(1, kotlin.math.ceil(note.maxY / worldH).toInt())
                     }
                 },
-                statusBarHeight = animatedStatusBarDp,
+                totalNotesCount = allNotes.size,
+                topOffset = animatedStatusBarDp,
                 foldersProgress = foldersProgress,
                 modifier = Modifier
                     .fillMaxHeight()
@@ -1848,6 +2111,19 @@ fun BigNotesMainScreen(
                     }
             )
         }
+
+        // 4. No-Dim ⌘K Command Palette (transparent backdrop, zero blur)
+        CommandPaletteOverlay(
+            visible = showCommandPalette,
+            items = commandItems,
+            onDismiss = { showCommandPalette = false }
+        )
+
+        // 5. Bottom-Center Floating Pill Toast Host
+        AcToastHost(
+            controller = toastController,
+            bottomPadding = AcTokens.StatusBarHeight + 14.dp
+        )
     }
 
     // Settings & Appearance Dialog
@@ -2139,11 +2415,10 @@ fun BigNotesMainScreen(
                     } catch (e: Exception) {
                         e.printStackTrace()
                         isExporting = false
-                        Toast.makeText(
-                            context,
-                            "PDF export failed: ${e.localizedMessage ?: "Unknown error"}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        toastController.show(
+                            "PDF EXPORT FAILED // ${e.localizedMessage ?: "UNKNOWN"}",
+                            error = true
+                        )
                     }
                 }
             },
@@ -2177,11 +2452,10 @@ fun BigNotesMainScreen(
                     } catch (e: Exception) {
                         e.printStackTrace()
                         isExporting = false
-                        Toast.makeText(
-                            context,
-                            "Markdown export failed: ${e.localizedMessage ?: "Unknown error"}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        toastController.show(
+                            "MARKDOWN EXPORT FAILED // ${e.localizedMessage ?: "UNKNOWN"}",
+                            error = true
+                        )
                     }
                 }
             },

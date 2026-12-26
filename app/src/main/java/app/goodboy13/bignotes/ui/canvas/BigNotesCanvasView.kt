@@ -61,7 +61,15 @@ import app.goodboy13.bignotes.core.model.PencilTone
 import app.goodboy13.bignotes.core.model.Stroke
 import app.goodboy13.bignotes.core.model.BezierControlPoints
 import app.goodboy13.bignotes.core.model.HoverCursorOrientation
+import app.goodboy13.bignotes.ui.components.AcHoldToConfirmButton
+import app.goodboy13.bignotes.ui.components.AcIconButton
+import app.goodboy13.bignotes.ui.components.AcOverlaySurface
+import app.goodboy13.bignotes.ui.components.AcTelemetryEmptyState
 import app.goodboy13.bignotes.ui.components.CanvasVerticalScrollbar
+import app.goodboy13.bignotes.ui.components.acDotMatrix
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 
 private data class ReticleState(
     val screenX: Float = 0f,
@@ -393,19 +401,20 @@ fun BigNotesCanvasView(
             modifier = Modifier.align(Alignment.TopEnd)
         )
 
-        // 5. Disabled Canvas Empty State / Call-to-Action Placeholder
+        // 5. Disabled Canvas Empty State (Mono Telemetry over warm dot-matrix viewport)
         AnimatedVisibility(
             visible = !isCanvasEnabled,
-            enter = fadeIn(BigNotesMotion.enterTween(200, reducedMotion)) +
-                scaleIn(initialScale = 0.94f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
-            exit = fadeOut(BigNotesMotion.exitTween(140, reducedMotion))
+            enter = fadeIn(BigNotesMotion.enterTween(reducedMotion = reducedMotion)),
+            exit = fadeOut(BigNotesMotion.exitTween(reducedMotion = reducedMotion))
         ) {
+            val palette = AcTheme.palette
             val contentPaddingStart = with(LocalDensity.current) { viewOffsetX.toDp() }
             val contentPaddingTop = with(LocalDensity.current) { viewOffsetY.toDp() }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .acDotMatrix(background = palette.surface0, dotColor = palette.dot)
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null,
@@ -414,88 +423,11 @@ fun BigNotesCanvasView(
                     .padding(start = contentPaddingStart, top = contentPaddingTop),
                 contentAlignment = Alignment.Center
             ) {
-                app.goodboy13.bignotes.ui.components.AppleGlassSurface(
-                    modifier = Modifier
-                        .padding(24.dp)
-                        .widthIn(max = 360.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    elevation = 10.dp,
-                    alpha = 0.94f
-                ) {
-                    Column(
-                        modifier = Modifier.padding(26.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        if (!hasFolders) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(52.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "No Folders",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Create a folder first to organize and start taking notes.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Button(
-                                onClick = onAddFolder,
-                                shape = CircleShape
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CreateNewFolder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("New Folder", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.NoteAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(52.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "No Active Note",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Create a new note to start writing and drawing.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Button(
-                                onClick = onAddNote,
-                                shape = CircleShape
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.NoteAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("New Note", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
-                            }
-                        }
-                    }
-                }
+                AcTelemetryEmptyState(
+                    statusLine = if (!hasFolders) "NO FOLDERS // 0 WORKSPACES" else "NO ACTIVE NOTE // 0 SELECTED",
+                    actionLabel = if (!hasFolders) "New Folder" else "New Note",
+                    onAction = if (!hasFolders) onAddFolder else onAddNote
+                )
             }
         }
     }
@@ -610,7 +542,7 @@ private fun DrawScope.drawHoverToolCursor(
                 lineTo(3.8.dp.toPx(), -9.dp.toPx())
                 close()
             }
-            drawPath(sleevePath, color = Color(0xFF0284C7))
+            drawPath(sleevePath, color = Color(0xFF0A66C2))
             // Accent stripe on sleeve
             drawLine(
                 color = Color.White,
@@ -765,7 +697,7 @@ private fun DrawScope.drawHoverToolCursor(
             )
             drawPath(
                 lassoLoop,
-                color = Color(0xFF0284C7),
+                color = Color(0xFF0A66C2),
                 style = DrawStroke(
                     width = 1.3.dp.toPx(),
                     join = StrokeJoin.Round,
@@ -1057,86 +989,65 @@ private fun SelectionMarqueeOverlay(
 
     AnimatedVisibility(
         visible = isLassoVisible,
-        enter = fadeIn(BigNotesMotion.enterTween(160, reducedMotion)) +
-            scaleIn(initialScale = 0.90f, animationSpec = BigNotesMotion.iosSpring(reducedMotion = reducedMotion)),
-        exit = fadeOut(BigNotesMotion.exitTween(120, reducedMotion)) +
-            scaleOut(targetScale = 0.94f, animationSpec = BigNotesMotion.exitTween(120, reducedMotion)),
+        enter = fadeIn(BigNotesMotion.enterTween(reducedMotion = reducedMotion)) +
+            scaleIn(initialScale = 0.96f, animationSpec = BigNotesMotion.enterTween(reducedMotion = reducedMotion)),
+        exit = fadeOut(BigNotesMotion.exitTween(reducedMotion = reducedMotion)) +
+            scaleOut(targetScale = 0.97f, animationSpec = BigNotesMotion.exitTween(reducedMotion = reducedMotion)),
         modifier = Modifier.offset(x = lastPillOffset.first, y = lastPillOffset.second)
     ) {
-        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
-            shape = CircleShape,
-            elevation = 8.dp,
-            alpha = 0.93f,
-            modifier = Modifier.height(36.dp)
+        val palette = AcTheme.palette
+        AcOverlaySurface(
+            shape = AcTokens.ShapeOuter,
+            elevation = AcTokens.OverlayElevation,
+            color = palette.surface1
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(horizontal = 8.dp)
+                modifier = Modifier.padding(AcTokens.PadContainer)
             ) {
-                IconButton(
+                AcIconButton(
+                    icon = Icons.Default.TextFields,
+                    contentDescription = "Copy as Text",
                     onClick = { onCopySelectedStrokesAsText?.invoke(selectedStrokes) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.TextFields,
-                        contentDescription = "Copy as Text",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tint = palette.accent
+                )
                 if (onSolveMathSelectedStrokes != null) {
-                    IconButton(
+                    AcIconButton(
+                        icon = Icons.Default.Calculate,
+                        contentDescription = "Solve Math",
                         onClick = { onSolveMathSelectedStrokes.invoke(selectedStrokes) },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Calculate,
-                            contentDescription = "Solve Math",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        tint = palette.accent
+                    )
                 }
-
-                IconButton(
+                AcIconButton(
+                    icon = Icons.Default.ContentCopy,
+                    contentDescription = "Duplicate Selection",
                     onClick = { view?.duplicateSelection() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Duplicate Selection",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { view?.deleteSelection() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete Selection",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                IconButton(
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tint = palette.inkMuted
+                )
+                AcHoldToConfirmButton(
+                    label = "Hold",
+                    onConfirm = { view?.deleteSelection() },
+                    icon = Icons.Default.Delete,
+                    compact = true,
+                    height = 32.dp,
+                    modifier = Modifier.width(36.dp)
+                )
+                AcIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Deselect",
                     onClick = { view?.clearSelection() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Deselect",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tint = palette.inkSubtle
+                )
             }
         }
     }
@@ -1168,21 +1079,22 @@ private fun SearchHitOverlay(
         val boxWidth = maxOf(20f, right - left)
         val boxHeight = maxOf(20f, bottom - top)
 
+        val ochre = AcTheme.palette.pigment3
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRoundRect(
-                color = Color(0xFFFFB74D).copy(alpha = 0.28f),
+                color = ochre.copy(alpha = 0.22f),
                 topLeft = Offset(left, top),
                 size = Size(boxWidth, boxHeight),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
             )
             drawRoundRect(
-                color = Color(0xFFF57C00).copy(alpha = 0.85f),
+                color = ochre,
                 topLeft = Offset(left, top),
                 size = Size(boxWidth, boxHeight),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                 style = DrawStroke(
-                    width = 2.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f)
+                    width = 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                 )
             )
         }
@@ -1196,17 +1108,15 @@ private fun SearchHitOverlay(
 
     AnimatedVisibility(
         visible = isSearchHitVisible,
-        enter = fadeIn(BigNotesMotion.enterTween(170, reducedMotion)) +
-            scaleIn(initialScale = 0.90f, animationSpec = BigNotesMotion.enterTween(190, reducedMotion)),
-        exit = fadeOut(BigNotesMotion.exitTween(120, reducedMotion)) +
-            scaleOut(targetScale = 0.94f, animationSpec = BigNotesMotion.exitTween(120, reducedMotion)),
+        enter = fadeIn(BigNotesMotion.enterTween(reducedMotion = reducedMotion)),
+        exit = fadeOut(BigNotesMotion.exitTween(reducedMotion = reducedMotion)),
         modifier = Modifier.offset(x = lastSearchBadgeOffset.first, y = lastSearchBadgeOffset.second)
     ) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(1.dp, Color(0xFFF57C00).copy(alpha = 0.6f)),
-            shadowElevation = 6.dp
+        val palette = AcTheme.palette
+        AcOverlaySurface(
+            shape = AcTokens.ShapeInner,
+            color = palette.surface1,
+            elevation = 4.dp
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1215,30 +1125,23 @@ private fun SearchHitOverlay(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = Color(0xFFF57C00),
+                    tint = palette.pigment3,
                     modifier = Modifier.size(13.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = lastSearchText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = AcType.monoReadout.copy(fontSize = 11.sp),
+                    color = palette.ink
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                IconButton(
+                AcIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Dismiss Highlight",
                     onClick = { onDismissSearchHit?.invoke() },
-                    modifier = Modifier.size(18.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Dismiss Highlight",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+                    size = 20.dp,
+                    iconSize = 12.dp
+                )
             }
         }
     }
@@ -1271,6 +1174,6 @@ private fun CanvasScrollbarOverlay(
         onScrubbingFinished = {
             canvasView.finishScrollScrubbing()
         },
-        modifier = modifier.padding(top = topOffsetDp, bottom = 16.dp)
+        modifier = modifier.padding(top = topOffsetDp, bottom = 32.dp)
     )
 }

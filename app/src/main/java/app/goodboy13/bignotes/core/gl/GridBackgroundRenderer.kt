@@ -173,12 +173,14 @@ class GridBackgroundRenderer {
         val dotRadiusWorld = maxOf(0.4f, screenDotPx / maxOf(effectiveScale, 0.05f))
         GLES30.glUniform1f(uDotRadiusLoc, dotRadiusWorld)
 
-        // Select grid tint: light contrast on dark paper, dark contrast on light paper
+        // Select warm stone/charcoal dot-matrix tint (zero cold blue-grays)
         val isDarkPaper = (paperColor.r * 0.299f + paperColor.g * 0.587f + paperColor.b * 0.114f) < 0.45f
         if (isDarkPaper) {
-            GLES30.glUniform3f(uGridColorLoc, 0.72f, 0.74f, 0.78f)
+            // Warm Charcoal dot tone (#383530 lifted subtly for alpha modulation)
+            GLES30.glUniform3f(uGridColorLoc, 0.55f, 0.529f, 0.494f)
         } else {
-            GLES30.glUniform3f(uGridColorLoc, 0.25f, 0.28f, 0.34f)
+            // Alabaster Stone dot tone (#D1CCC1 deepened along warm stone axis)
+            GLES30.glUniform3f(uGridColorLoc, 0.471f, 0.455f, 0.424f)
         }
 
         GLES30.glEnable(GLES30.GL_BLEND)

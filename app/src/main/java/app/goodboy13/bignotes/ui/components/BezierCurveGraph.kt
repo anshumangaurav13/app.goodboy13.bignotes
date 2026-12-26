@@ -2,17 +2,15 @@ package app.goodboy13.bignotes.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -24,21 +22,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.goodboy13.bignotes.core.model.BezierControlPoints
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.round
 
+/**
+ * Interactive cubic Bézier response curve using Alabaster & Charcoal 4-Tone Studio Pigments,
+ * JetBrains Mono tabular coordinate readouts, and concentric 6/4/2dp geometry.
+ */
 @Composable
 fun BezierCurveGraph(
     config: BezierControlPoints,
     onConfigChange: (BezierControlPoints) -> Unit,
     modifier: Modifier = Modifier,
     presets: List<Pair<String, BezierControlPoints>> = emptyList(),
-    curveColor: Color = MaterialTheme.colorScheme.primary,
-    handle1Color: Color = Color(0xFF1D4ED8), // Royal Blue
-    handle2Color: Color = Color(0xFFF97316)  // Vivid Orange
+    curveColor: Color = AcTheme.palette.pigment1,
+    handle1Color: Color = AcTheme.palette.pigment2,
+    handle2Color: Color = AcTheme.palette.pigment3
 ) {
-    var activeHandle by remember { mutableIntStateOf(0) } // 0 = none, 1 = cp1, 2 = cp2
+    val palette = AcTheme.palette
+    var activeHandle by remember { mutableIntStateOf(0) }
     val currentConfig by rememberUpdatedState(config)
     val currentOnConfigChange by rememberUpdatedState(onConfigChange)
 
@@ -46,7 +52,7 @@ fun BezierCurveGraph(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Coordinate readout header
+        // Coordinate readout header (JetBrains Mono tabular-nums)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -57,55 +63,41 @@ fun BezierCurveGraph(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .background(handle1Color, CircleShape)
                 )
-                Spacer(modifier = Modifier.width(3.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = String.format(Locale.US, "P1:(%.2f,%.2f)", config.cp1x, config.cp1y),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                    text = String.format(Locale.US, "P1 %.2f,%.2f", config.cp1x, config.cp1y),
+                    style = AcType.monoReadout.copy(fontSize = 10.sp),
+                    color = palette.inkMuted
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .background(handle2Color, CircleShape)
                 )
-                Spacer(modifier = Modifier.width(3.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = String.format(Locale.US, "P2:(%.2f,%.2f)", config.cp2x, config.cp2y),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                    text = String.format(Locale.US, "P2 %.2f,%.2f", config.cp2x, config.cp2y),
+                    style = AcType.monoReadout.copy(fontSize = 10.sp),
+                    color = palette.inkMuted
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        // Interactive Graph Canvas Area
-        val isDark = app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme.current
+        // Recessed tonal graph viewport (6dp outer / 4dp pad / 2dp inner grid)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.0f)
-                .background(
-                    app.goodboy13.bignotes.ui.theme.AppleColors.secondaryGroupedBackground(isDark),
-                    RoundedCornerShape(12.dp)
-                )
-                .border(
-                    0.75.dp,
-                    app.goodboy13.bignotes.ui.theme.AppleColors.separator(isDark),
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(8.dp),
+                .clip(AcTokens.ShapeOuter)
+                .background(palette.surface3)
+                .padding(AcTokens.PadContainer),
             contentAlignment = Alignment.Center
         ) {
             val canvasW = constraints.maxWidth.toFloat()
@@ -118,11 +110,10 @@ fun BezierCurveGraph(
             val graphW = (graphRight - graphLeft).coerceAtLeast(1f)
             val graphH = (graphBottom - graphTop).coerceAtLeast(1f)
 
-            fun toScreen(nx: Float, ny: Float): Offset {
-                val sx = graphLeft + nx.coerceIn(0f, 1f) * graphW
-                val sy = graphBottom - ny.coerceIn(0f, 1f) * graphH
-                return Offset(sx, sy)
-            }
+            fun toScreen(nx: Float, ny: Float): Offset = Offset(
+                graphLeft + nx.coerceIn(0f, 1f) * graphW,
+                graphBottom - ny.coerceIn(0f, 1f) * graphH
+            )
 
             fun toNormalized(sx: Float, sy: Float): Pair<Float, Float> {
                 val nx = ((sx - graphLeft) / graphW).coerceIn(0f, 1f)
@@ -130,13 +121,15 @@ fun BezierCurveGraph(
                 return Pair(round(nx * 100f) / 100f, round(ny * 100f) / 100f)
             }
 
-            val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-            val diagonalColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-            val anchorColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            val gridColor = palette.hairline
+            val diagonalColor = palette.inkSubtle.copy(alpha = 0.35f)
+            val anchorColor = palette.inkMuted
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clip(AcTokens.ShapeInner)
+                    .background(palette.surface0)
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { offset ->
@@ -162,38 +155,32 @@ fun BezierCurveGraph(
                         )
                     }
             ) {
-                // 1. Draw 4x4 coordinate grid (5 horizontal lines, 5 vertical lines)
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
                 for (i in 0..4) {
                     val t = i / 4.0f
                     val y = graphBottom - t * graphH
                     val x = graphLeft + t * graphW
-
-                    // Horizontal grid line
                     drawLine(
                         color = gridColor,
                         start = Offset(graphLeft, y),
                         end = Offset(graphRight, y),
-                        strokeWidth = if (i == 0 || i == 4) 1.5f else 1f,
+                        strokeWidth = 1f,
                         pathEffect = if (i == 0 || i == 4) null else dashEffect
                     )
-
-                    // Vertical grid line
                     drawLine(
                         color = gridColor,
                         start = Offset(x, graphTop),
                         end = Offset(x, graphBottom),
-                        strokeWidth = if (i == 0 || i == 4) 1.5f else 1f,
+                        strokeWidth = 1f,
                         pathEffect = if (i == 0 || i == 4) null else dashEffect
                     )
                 }
 
-                // 2. Diagonal reference line (0,0) -> (1,1)
                 drawLine(
                     color = diagonalColor,
                     start = Offset(graphLeft, graphBottom),
                     end = Offset(graphRight, graphTop),
-                    strokeWidth = 1.0f,
+                    strokeWidth = 1f,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
                 )
 
@@ -202,79 +189,56 @@ fun BezierCurveGraph(
                 val cp1Pos = toScreen(config.cp1x, config.cp1y)
                 val cp2Pos = toScreen(config.cp2x, config.cp2y)
 
-                // 3. Tangent handle lines
                 drawLine(
                     color = handle1Color.copy(alpha = 0.65f),
                     start = startPos,
                     end = cp1Pos,
-                    strokeWidth = 1.8f
+                    strokeWidth = 1.6.dp.toPx()
                 )
                 drawLine(
                     color = handle2Color.copy(alpha = 0.65f),
                     start = endPos,
                     end = cp2Pos,
-                    strokeWidth = 1.8f
+                    strokeWidth = 1.6.dp.toPx()
                 )
 
-                // 4. Continuous Cubic Bezier Curve
                 val curvePath = Path().apply {
                     moveTo(startPos.x, startPos.y)
-                    cubicTo(
-                        cp1Pos.x, cp1Pos.y,
-                        cp2Pos.x, cp2Pos.y,
-                        endPos.x, endPos.y
-                    )
+                    cubicTo(cp1Pos.x, cp1Pos.y, cp2Pos.x, cp2Pos.y, endPos.x, endPos.y)
                 }
                 drawPath(
                     path = curvePath,
                     color = curveColor,
-                    style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                 )
 
-                // 5. Anchors at (0,0) and (1,1)
-                drawCircle(
-                    color = anchorColor,
-                    radius = 4.dp.toPx(),
-                    center = startPos
-                )
-                drawCircle(
-                    color = anchorColor,
-                    radius = 4.dp.toPx(),
-                    center = endPos
-                )
+                drawCircle(color = anchorColor, radius = 3.dp.toPx(), center = startPos)
+                drawCircle(color = anchorColor, radius = 3.dp.toPx(), center = endPos)
 
-                // 6. Control point draggable handles (knobs)
-                // Handle 1 (CP1)
                 drawCircle(
                     color = handle1Color,
-                    radius = if (activeHandle == 1) 9.dp.toPx() else 7.dp.toPx(),
+                    radius = if (activeHandle == 1) 8.dp.toPx() else 6.dp.toPx(),
                     center = cp1Pos
                 )
-                drawCircle(
-                    color = Color.White,
-                    radius = 2.5.dp.toPx(),
-                    center = cp1Pos
-                )
+                drawCircle(color = palette.surface0, radius = 2.dp.toPx(), center = cp1Pos)
 
-                // Handle 2 (CP2)
                 drawCircle(
                     color = handle2Color,
-                    radius = if (activeHandle == 2) 9.dp.toPx() else 7.dp.toPx(),
+                    radius = if (activeHandle == 2) 8.dp.toPx() else 6.dp.toPx(),
                     center = cp2Pos
                 )
-                drawCircle(
-                    color = Color.White,
-                    radius = 2.5.dp.toPx(),
-                    center = cp2Pos
-                )
+                drawCircle(color = palette.surface0, radius = 2.dp.toPx(), center = cp2Pos)
             }
         }
 
-        // Preset Chips (2x2 grid for clean, uncrowded layout)
         if (presets.isNotEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AcTokens.ShapeOuter)
+                    .background(palette.surface3)
+                    .padding(AcTokens.PadContainer),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 for (chunk in presets.chunked(2)) {
@@ -284,28 +248,28 @@ fun BezierCurveGraph(
                     ) {
                         for ((label, presetConfig) in chunk) {
                             val isSelected = kotlin.math.abs(config.cp1x - presetConfig.cp1x) < 0.03f &&
-                                    kotlin.math.abs(config.cp1y - presetConfig.cp1y) < 0.03f &&
-                                    kotlin.math.abs(config.cp2x - presetConfig.cp2x) < 0.03f &&
-                                    kotlin.math.abs(config.cp2y - presetConfig.cp2y) < 0.03f
+                                kotlin.math.abs(config.cp1y - presetConfig.cp1y) < 0.03f &&
+                                kotlin.math.abs(config.cp2x - presetConfig.cp2x) < 0.03f &&
+                                kotlin.math.abs(config.cp2y - presetConfig.cp2y) < 0.03f
 
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else app.goodboy13.bignotes.ui.theme.AppleColors.fillTertiary(isDark),
-                                onClick = { onConfigChange(presetConfig) },
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(26.dp)
+                                    .height(28.dp)
+                                    .clip(AcTokens.ShapeInner)
+                                    .background(if (isSelected) palette.accent else palette.surface1)
+                                    .clickable { onConfigChange(presetConfig) },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 10.sp
-                                        ),
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Text(
+                                    text = label,
+                                    style = AcType.monoReadout.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 10.5.sp
+                                    ),
+                                    color = if (isSelected) palette.onAccent else palette.inkMuted,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

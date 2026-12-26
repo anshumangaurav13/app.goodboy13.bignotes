@@ -27,6 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.goodboy13.bignotes.core.gl.SketchCanvasView
 import app.goodboy13.bignotes.core.model.CanvasImage
+import app.goodboy13.bignotes.ui.components.AcButton
+import app.goodboy13.bignotes.ui.components.AcButtonVariant
+import app.goodboy13.bignotes.ui.components.AcHoldToConfirmButton
+import app.goodboy13.bignotes.ui.components.AcIconButton
+import app.goodboy13.bignotes.ui.components.AcOverlaySurface
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
 import kotlin.math.*
 
 private enum class DragMode {
@@ -571,97 +578,74 @@ fun ImageManipulationOverlay(
         val clampedXDp = pillXDp.coerceIn(minXDp, maxOf(minXDp, maxXDp))
         val clampedYDp = pillYDp.coerceIn(12.dp, (screenConfig.screenHeightDp - 60).dp)
 
-        app.goodboy13.bignotes.ui.components.AppleGlassSurface(
-            shape = CircleShape,
-            elevation = 8.dp,
-            alpha = 0.93f,
+        val palette = AcTheme.palette
+        AcOverlaySurface(
+            shape = AcTokens.ShapeOuter,
+            elevation = AcTokens.OverlayElevation,
+            color = palette.surface1,
             modifier = Modifier
                 .offset(x = clampedXDp, y = clampedYDp)
                 .height(pillHeightDp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .fillMaxHeight()
-                    .padding(horizontal = 8.dp)
+                    .padding(AcTokens.PadContainer)
             ) {
                 if (!isCropMode) {
-                    // Crop Button
-                    IconButton(
+                    AcIconButton(
+                        icon = Icons.Default.Crop,
+                        contentDescription = "Crop Image",
                         onClick = { isCropMode = true },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Crop,
-                            contentDescription = "Crop Image",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    // Duplicate Button
-                    IconButton(
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        tint = palette.accent
+                    )
+                    AcIconButton(
+                        icon = Icons.Default.ContentCopy,
+                        contentDescription = "Duplicate Image",
                         onClick = { onDuplicateImage(selectedImage) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Duplicate Image",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    // Delete Button
-                    IconButton(
-                        onClick = { onDeleteImage(selectedImage) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Image",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    // Deselect Button
-                    IconButton(
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        tint = palette.inkMuted
+                    )
+                    AcHoldToConfirmButton(
+                        label = "Hold",
+                        onConfirm = { onDeleteImage(selectedImage) },
+                        icon = Icons.Default.Delete,
+                        compact = true,
+                        height = 32.dp,
+                        modifier = Modifier.width(36.dp)
+                    )
+                    AcIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Deselect",
                         onClick = onDeselect,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Deselect",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        tint = palette.inkSubtle
+                    )
                 } else {
-                    // CROP MODE TOOLBAR
-                    // Cancel Crop
-                    IconButton(
+                    AcIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Cancel Crop",
                         onClick = {
-                            // Revert crop
                             cropLeft = selectedImage.cropLeft
                             cropTop = selectedImage.cropTop
                             cropRight = selectedImage.cropRight
                             cropBottom = selectedImage.cropBottom
                             isCropMode = false
                         },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancel Crop",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    // Reset Crop Button
-                    TextButton(
+                        size = 32.dp,
+                        iconSize = 16.dp
+                    )
+                    AcButton(
+                        text = "Reset",
+                        variant = AcButtonVariant.GHOST,
+                        height = 32.dp,
+                        horizontalPadding = 8.dp,
                         onClick = {
                             val spanU = max(0.001f, selectedImage.cropRight - selectedImage.cropLeft)
                             val spanV = max(0.001f, selectedImage.cropBottom - selectedImage.cropTop)
@@ -692,19 +676,14 @@ fun ImageManipulationOverlay(
                             cropTop = 0f
                             cropRight = 1f
                             cropBottom = 1f
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Text(
-                            text = "Reset",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    // Done Button
-                    Button(
+                        }
+                    )
+                    AcButton(
+                        text = "Done",
+                        icon = Icons.Default.Check,
+                        variant = AcButtonVariant.PRIMARY,
+                        height = 32.dp,
+                        horizontalPadding = 10.dp,
                         onClick = {
                             val prevSpanU = max(0.001f, selectedImage.cropRight - selectedImage.cropLeft)
                             val prevSpanV = max(0.001f, selectedImage.cropBottom - selectedImage.cropTop)
@@ -743,21 +722,8 @@ fun ImageManipulationOverlay(
                             )
                             onUpdateImage(selectedImage, croppedImage)
                             isCropMode = false
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Done Crop",
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Done",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)
-                        )
-                    }
+                        }
+                    )
                 }
             }
         }

@@ -12,38 +12,38 @@ enum class PaperColor(
 ) {
     WHITE(
         id = "white",
-        displayName = "Pure White",
-        colorHex = 0xFFFFFFFF,
-        r = 1.0f,
-        g = 1.0f,
-        b = 1.0f,
+        displayName = "Alabaster Stone",
+        colorHex = 0xFFFAF9F6,
+        r = 0.98039f,
+        g = 0.97647f,
+        b = 0.96471f,
         isDark = false
     ),
     BLACK(
         id = "black",
-        displayName = "Pure Black",
-        colorHex = 0xFF121212,
-        r = 0.0706f,
-        g = 0.0706f,
-        b = 0.0706f,
+        displayName = "Warm Charcoal",
+        colorHex = 0xFF141413,
+        r = 0.07843f,
+        g = 0.07843f,
+        b = 0.07451f,
         isDark = true
     ),
     PARCHMENT(
         id = "parchment",
-        displayName = "Parchment",
-        colorHex = 0xFFFDF6E3,
-        r = 0.99216f,
-        g = 0.96471f,
-        b = 0.89020f,
+        displayName = "Alabaster Stone",
+        colorHex = 0xFFFAF9F6,
+        r = 0.98039f,
+        g = 0.97647f,
+        b = 0.96471f,
         isDark = false
     ),
     DARK_CHARCOAL(
         id = "dark_charcoal",
-        displayName = "Dark Charcoal",
-        colorHex = 0xFF202326,
-        r = 0.12549f,
-        g = 0.13725f,
-        b = 0.14902f,
+        displayName = "Warm Charcoal",
+        colorHex = 0xFF1B1A18,
+        r = 0.10588f,
+        g = 0.10196f,
+        b = 0.09412f,
         isDark = true
     );
 

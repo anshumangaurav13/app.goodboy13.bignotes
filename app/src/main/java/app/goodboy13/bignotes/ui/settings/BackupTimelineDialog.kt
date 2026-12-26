@@ -1,30 +1,33 @@
 package app.goodboy13.bignotes.ui.settings
 
-import android.content.Context
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,15 +39,33 @@ import app.goodboy13.bignotes.core.storage.BackupManager
 import app.goodboy13.bignotes.core.storage.SnapshotManifest
 import app.goodboy13.bignotes.core.storage.SnapshotNoteEntry
 import app.goodboy13.bignotes.core.storage.TimelineSnapshotSummary
-import app.goodboy13.bignotes.ui.components.AppleCloseButton
-import app.goodboy13.bignotes.ui.theme.AppleColors
+import app.goodboy13.bignotes.ui.components.AcButton
+import app.goodboy13.bignotes.ui.components.AcButtonVariant
+import app.goodboy13.bignotes.ui.components.AcCloseButton
+import app.goodboy13.bignotes.ui.components.AcHairlineHorizontal
+import app.goodboy13.bignotes.ui.components.AcHoldToConfirmButton
+import app.goodboy13.bignotes.ui.components.AcIconButton
+import app.goodboy13.bignotes.ui.components.AcOverlaySurface
+import app.goodboy13.bignotes.ui.components.AcSectionLabel
+import app.goodboy13.bignotes.ui.components.AcTelemetryEmptyState
+import app.goodboy13.bignotes.ui.components.acSavePulse
+import app.goodboy13.bignotes.ui.components.acThinScrollbar
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
-import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
+/**
+ * Backup Timeline dialog (v1.0):
+ * - ZERO confirmation AlertDialogs!
+ * - All destructive / overwrite actions use inline 450ms hold-to-sweep controls.
+ * - Tonal zebra bands + JetBrains Mono tabular metadata + thin auto-hide scrollbar.
+ */
 @Composable
 fun BackupTimelineDialog(
     treeUri: Uri,
@@ -53,24 +74,23 @@ fun BackupTimelineDialog(
     isRestoring: Boolean,
     onDismiss: () -> Unit
 ) {
+    val palette = AcTheme.palette
+    val reducedMotion = rememberReducedMotion()
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+
     var isLoadingTimeline by remember { mutableStateOf(true) }
     var timelineSnapshots by remember { mutableStateOf<List<TimelineSnapshotSummary>>(emptyList()) }
-
     var selectedSnapshotId by remember { mutableStateOf<String?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
     var selectedManifest by remember { mutableStateOf<SnapshotManifest?>(null) }
-    var showRestoreAllConfirm by remember { mutableStateOf(false) }
 
-    // Prune & Delete state
     var isPruning by remember { mutableStateOf(false) }
     var pruneFeedback by remember { mutableStateOf<String?>(null) }
     var hasLegacyBackups by remember { mutableStateOf(false) }
     var showPruneMenu by remember { mutableStateOf(false) }
-    var pendingPruneConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var pendingPruneConfirmMessage by remember { mutableStateOf<String?>(null) }
-    var snapshotToDelete by remember { mutableStateOf<TimelineSnapshotSummary?>(null) }
+    var pendingPruneLabel by remember { mutableStateOf<String?>(null) }
+    var pendingPruneAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun executePrune(block: suspend () -> app.goodboy13.bignotes.core.storage.PruneResult) {
         isPruning = true
@@ -106,7 +126,6 @@ fun BackupTimelineDialog(
         }
     }
 
-    // Load timeline on open
     LaunchedEffect(treeUri) {
         isLoadingTimeline = true
         withContext(Dispatchers.IO) {
@@ -120,7 +139,6 @@ fun BackupTimelineDialog(
         }
     }
 
-    // Load snapshot detail when selected
     fun loadSnapshotDetail(id: String) {
         selectedSnapshotId = id
         isLoadingDetail = true
@@ -133,724 +151,541 @@ fun BackupTimelineDialog(
         }
     }
 
-    val isDark = LocalIsDarkTheme.current
-    val accent = AppleColors.systemBlue(isDark)
-    val sheetBg = AppleColors.groupedBackground(isDark)
-    val cardBg = AppleColors.secondaryGroupedBackground(isDark)
-
     Dialog(
         onDismissRequest = { if (!isRestoring && !isPruning) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = sheetBg,
-            shadowElevation = 16.dp,
-            border = androidx.compose.foundation.BorderStroke(0.75.dp, AppleColors.separator(isDark)),
+        AcOverlaySurface(
+            shape = AcTokens.ShapeOuter,
+            color = palette.surface1,
+            elevation = 8.dp,
             modifier = Modifier
-                .fillMaxWidth()
                 .safeDrawingPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .widthIn(max = 500.dp)
-                .fillMaxHeight(0.78f)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .widthIn(max = 540.dp)
+                .fillMaxWidth()
+                .fillMaxHeight(0.80f)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 // Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         if (selectedSnapshotId != null) {
-                            IconButton(
+                            AcIconButton(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
                                 onClick = {
                                     selectedSnapshotId = null
                                     selectedManifest = null
                                 },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Restore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                size = 34.dp,
+                                iconSize = 18.dp,
+                                tint = palette.accent
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                         }
-
-                        Text(
-                            text = if (selectedSnapshotId != null) "Snapshot Details" else "Backup Timeline",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Column {
+                            Text(
+                                text = if (selectedSnapshotId != null) "Snapshot Detail" else "Backup Timeline",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.ink
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%02d ARCHIVE%s", timelineSnapshots.size, if (timelineSnapshots.size == 1) "" else "S"),
+                                style = AcType.monoTelemetry.copy(fontSize = 10.5.sp),
+                                color = palette.inkSubtle
+                            )
+                        }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         if (selectedSnapshotId == null && (timelineSnapshots.size > 1 || hasLegacyBackups)) {
                             Box {
-                                OutlinedButton(
-                                    onClick = { showPruneMenu = true },
+                                AcButton(
+                                    text = if (isPruning) "Pruning…" else "Prune",
+                                    icon = Icons.Default.DeleteSweep,
+                                    variant = AcButtonVariant.SECONDARY,
+                                    isBusy = isPruning,
                                     enabled = !isPruning && !isRestoring,
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeleteSweep,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Prune",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
+                                    height = 34.dp,
+                                    onClick = { showPruneMenu = true }
+                                )
 
                                 DropdownMenu(
                                     expanded = showPruneMenu,
-                                    onDismissRequest = { showPruneMenu = false }
+                                    onDismissRequest = { showPruneMenu = false },
+                                    containerColor = palette.surface1,
+                                    shape = AcTokens.ShapeOuter,
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.border(AcTokens.HairlineWidth, palette.hairline, AcTokens.ShapeOuter)
                                 ) {
                                     if (hasLegacyBackups) {
                                         DropdownMenuItem(
-                                            text = { Text("Upgrade legacy backups to incremental v2") },
+                                            text = { Text("Upgrade legacy backups to incremental v2", fontSize = 13.sp, color = palette.ink) },
                                             onClick = {
                                                 showPruneMenu = false
-                                                pendingPruneConfirmMessage = "Convert legacy whole-file snapshots into deduplicated incremental v2 chunks and remove redundant blobs?"
-                                                pendingPruneConfirmAction = { executeMigration() }
+                                                pendingPruneLabel = "Convert legacy backups to v2 chunks"
+                                                pendingPruneAction = { executeMigration() }
                                             }
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("Smart retention (keep manual + recent)") },
+                                        text = { Text("Smart retention (manual + recent)", fontSize = 13.sp, color = palette.ink) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Keep all manual backups, the 10 latest auto backups, 1/day for 14 days, and 1/week for 8 weeks? Older auto backups and unreferenced chunks will be removed."
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.applySmartRetention(context, treeUri) }
-                                            }
+                                            pendingPruneLabel = "Apply smart retention policy"
+                                            pendingPruneAction = { executePrune { BackupManager.applySmartRetention(context, treeUri) } }
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Keep latest 5 snapshots (prune older)") },
+                                        text = { Text("Keep latest 5 snapshots", fontSize = 13.sp, color = palette.ink) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Keep the latest 5 snapshots and permanently delete older snapshots and unreferenced blobs?"
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 5) }
-                                            }
+                                            pendingPruneLabel = "Prune all except latest 5"
+                                            pendingPruneAction = { executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 5) } }
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Keep latest 10 snapshots (prune older)") },
+                                        text = { Text("Keep latest 10 snapshots", fontSize = 13.sp, color = palette.ink) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Keep the latest 10 snapshots and permanently delete older snapshots and unreferenced blobs?"
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 10) }
-                                            }
+                                            pendingPruneLabel = "Prune all except latest 10"
+                                            pendingPruneAction = { executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 10) } }
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Delete snapshots older than 7 days") },
+                                        text = { Text("Delete older than 7 days", fontSize = 13.sp, color = palette.ink) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Permanently delete snapshots older than 7 days and clean up unreferenced note blobs?"
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.pruneSnapshots(context, treeUri, olderThanDays = 7) }
-                                            }
+                                            pendingPruneLabel = "Delete snapshots older than 7d"
+                                            pendingPruneAction = { executePrune { BackupManager.pruneSnapshots(context, treeUri, olderThanDays = 7) } }
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Delete snapshots older than 30 days") },
+                                        text = { Text("Delete older than 30 days", fontSize = 13.sp, color = palette.ink) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Permanently delete snapshots older than 30 days and clean up unreferenced note blobs?"
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.pruneSnapshots(context, treeUri, olderThanDays = 30) }
-                                            }
+                                            pendingPruneLabel = "Delete snapshots older than 30d"
+                                            pendingPruneAction = { executePrune { BackupManager.pruneSnapshots(context, treeUri, olderThanDays = 30) } }
                                         }
                                     )
+                                    AcHairlineHorizontal()
                                     DropdownMenuItem(
-                                        text = { Text("Delete all except latest snapshot", color = MaterialTheme.colorScheme.error) },
+                                        text = { Text("Keep only latest snapshot", fontSize = 13.sp, color = palette.danger, fontWeight = FontWeight.SemiBold) },
                                         onClick = {
                                             showPruneMenu = false
-                                            pendingPruneConfirmMessage = "Keep only the newest snapshot and delete all older snapshots?"
-                                            pendingPruneConfirmAction = {
-                                                executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 1) }
-                                            }
+                                            pendingPruneLabel = "Keep only latest snapshot"
+                                            pendingPruneAction = { executePrune { BackupManager.pruneSnapshots(context, treeUri, keepLatestCount = 1) } }
                                         }
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
                         }
 
-                        AppleCloseButton(
+                        AcCloseButton(
                             onClick = onDismiss,
-                            enabled = !isRestoring && !isPruning
+                            enabled = !isRestoring && !isPruning,
+                            size = 34.dp
                         )
                     }
                 }
 
-                if (pruneFeedback != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
+                AcHairlineHorizontal()
+
+                // Inline 450ms Hold-to-Sweep Prune Bar (ZERO confirmation modal!)
+                if (pendingPruneAction != null && pendingPruneLabel != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.surface2)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = pruneFeedback ?: "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { pruneFeedback = null },
-                                modifier = Modifier.size(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                        Text(
+                            text = pendingPruneLabel ?: "",
+                            style = AcType.monoTelemetry.copy(fontSize = 11.sp),
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AcButton(
+                            text = "Cancel",
+                            variant = AcButtonVariant.GHOST,
+                            height = 34.dp,
+                            horizontalPadding = 8.dp,
+                            onClick = {
+                                pendingPruneAction = null
+                                pendingPruneLabel = null
                             }
-                        }
+                        )
+                        AcHoldToConfirmButton(
+                            label = "Hold to prune",
+                            holdingLabel = "Pruning…",
+                            onConfirm = {
+                                val action = pendingPruneAction
+                                pendingPruneAction = null
+                                pendingPruneLabel = null
+                                action?.invoke()
+                            },
+                            height = 34.dp
+                        )
                     }
+                    AcHairlineHorizontal()
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Inline prune status feedback
+                if (pruneFeedback != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.surface2)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = pruneFeedback ?: "",
+                            style = AcType.monoTelemetry.copy(fontSize = 11.sp),
+                            color = palette.accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AcIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            onClick = { pruneFeedback = null },
+                            size = 24.dp,
+                            iconSize = 13.dp
+                        )
+                    }
+                    AcHairlineHorizontal()
+                }
 
-                val reducedMotion = rememberReducedMotion()
+                // Body
                 AnimatedContent(
                     targetState = selectedSnapshotId,
                     transitionSpec = {
-                        if (reducedMotion) {
-                            fadeIn(BigNotesMotion.snappyTween(1, true)) togetherWith fadeOut(BigNotesMotion.snappyTween(1, true))
-                        } else if (targetState != null) {
-                            (slideInHorizontally(BigNotesMotion.enterTween(230)) { it / 4 } + fadeIn(BigNotesMotion.enterTween(190)))
-                                .togetherWith(slideOutHorizontally(BigNotesMotion.exitTween(170)) { -it / 6 } + fadeOut(BigNotesMotion.exitTween(130)))
-                        } else {
-                            (slideInHorizontally(BigNotesMotion.enterTween(230)) { -it / 4 } + fadeIn(BigNotesMotion.enterTween(190)))
-                                .togetherWith(slideOutHorizontally(BigNotesMotion.exitTween(170)) { it / 6 } + fadeOut(BigNotesMotion.exitTween(130)))
-                        }
+                        fadeIn(BigNotesMotion.enterTween(reducedMotion = reducedMotion))
+                            .togetherWith(fadeOut(BigNotesMotion.exitTween(reducedMotion = reducedMotion)))
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     label = "BackupTimelineNav"
                 ) { targetSnapshotId ->
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (targetSnapshotId == null) {
-                    // Timeline List View
-                    if (isLoadingTimeline) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
-                        }
-                    } else if (timelineSnapshots.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "No snapshots recorded yet",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
-                                Text(
-                                    text = "Tap 'Backup Now' in Settings to create your first snapshot.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "${timelineSnapshots.size} snapshot${if (timelineSnapshots.size == 1) "" else "s"} in timeline",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(timelineSnapshots, key = { it.id }) { summary ->
-                                Box(modifier = Modifier.animateItem()) {
-                                    TimelineCard(
-                                        summary = summary,
-                                        onClick = { loadSnapshotDetail(summary.id) },
-                                        onDelete = { snapshotToDelete = summary }
+                    if (targetSnapshotId == null) {
+                        when {
+                            isLoadingTimeline -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "LOADING TIMELINE…",
+                                        style = AcType.monoTelemetry,
+                                        color = palette.inkSubtle,
+                                        modifier = Modifier.acSavePulse(true)
                                     )
                                 }
                             }
-                        }
-                    }
-                } else {
-                    // Snapshot Detail View
-                    if (isLoadingDetail) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
-                        }
-                    } else if (selectedManifest != null) {
-                        val manifest = selectedManifest!!
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            // Snapshot Header Card
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = manifest.formattedDate,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
+                            timelineSnapshots.isEmpty() -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    AcTelemetryEmptyState(statusLine = "NO SNAPSHOTS // 0 ARCHIVES")
+                                }
+                            }
+                            else -> {
+                                val listState = rememberLazyListState()
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .acThinScrollbar(listState, palette.surface4)
+                                ) {
+                                    itemsIndexed(timelineSnapshots, key = { _, it -> it.id }) { index, summary ->
+                                        val zebraBg = if (index % 2 == 1) palette.surface2 else palette.surface1
+                                        TimelineRow(
+                                            summary = summary,
+                                            zebraBg = zebraBg,
+                                            enabled = !isPruning && !isRestoring,
+                                            onClick = { loadSnapshotDetail(summary.id) },
+                                            onDelete = {
+                                                executePrune { BackupManager.deleteSnapshot(context, treeUri, summary.id) }
+                                            },
+                                            modifier = Modifier.animateItem()
                                         )
-                                        TriggerBadge(trigger = manifest.trigger)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        when {
+                            isLoadingDetail -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "LOADING MANIFEST…",
+                                        style = AcType.monoTelemetry,
+                                        color = palette.inkSubtle,
+                                        modifier = Modifier.acSavePulse(true)
+                                    )
+                                }
+                            }
+                            selectedManifest != null -> {
+                                val manifest = selectedManifest!!
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(palette.surface2)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = manifest.formattedDate,
+                                                style = AcType.monoReadout.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                                color = palette.ink
+                                            )
+                                            TriggerBadge(trigger = manifest.trigger)
+                                        }
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "%02d NOTES  //  %02d FOLDERS",
+                                                manifest.notes.size,
+                                                manifest.folders.size
+                                            ),
+                                            style = AcType.monoTelemetry.copy(fontSize = 11.sp),
+                                            color = palette.inkSubtle
+                                        )
+                                        AcHoldToConfirmButton(
+                                            label = if (isRestoring) "Restoring…" else "Hold to restore entire snapshot",
+                                            holdingLabel = "Keep holding to overwrite…",
+                                            icon = Icons.Default.Restore,
+                                            enabled = !isRestoring,
+                                            sweepColor = palette.accent.copy(alpha = 0.25f),
+                                            contentColor = palette.accent,
+                                            backgroundColor = palette.surface3,
+                                            onConfirm = {
+                                                selectedSnapshotId?.let { onRestoreSnapshot(it) }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
                                     }
 
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "${manifest.notes.size} note${if (manifest.notes.size == 1) "" else "s"} • ${manifest.folders.size} folder${if (manifest.folders.size == 1) "" else "s"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                    AcHairlineHorizontal()
+                                    AcSectionLabel(
+                                        text = "Notes in Snapshot",
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
 
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    Button(
-                                        onClick = { showRestoreAllConfirm = true },
-                                        enabled = !isRestoring,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        if (isRestoring) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Restoring...")
-                                        } else {
-                                            Icon(imageVector = Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Restore Entire Snapshot")
+                                    if (manifest.notes.isEmpty()) {
+                                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                            AcTelemetryEmptyState(statusLine = "EMPTY SNAPSHOT // 0 NOTES")
+                                        }
+                                    } else {
+                                        val detailListState = rememberLazyListState()
+                                        LazyColumn(
+                                            state = detailListState,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                                .acThinScrollbar(detailListState, palette.surface4)
+                                        ) {
+                                            itemsIndexed(manifest.notes, key = { _, n -> n.id }) { index, noteEntry ->
+                                                val folderName = manifest.folders.find { it.id == noteEntry.folderId }?.name ?: "Main"
+                                                val zebraBg = if (index % 2 == 1) palette.surface2 else palette.surface1
+                                                CherryPickNoteRow(
+                                                    entry = noteEntry,
+                                                    folderName = folderName,
+                                                    zebraBg = zebraBg,
+                                                    isRestoring = isRestoring,
+                                                    onCherryPick = {
+                                                        selectedSnapshotId?.let { sId ->
+                                                            onCherryPickNote(sId, noteEntry.id)
+                                                        }
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Text(
-                                text = "NOTES IN THIS SNAPSHOT (Cherry-pick to restore individually):",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    letterSpacing = 0.8.sp
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(bottom = 6.dp)
-                            )
-
-                            if (manifest.notes.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Empty snapshot (0 notes)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                                    )
-                                }
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(manifest.notes, key = { it.id }) { noteEntry ->
-                                        val folderName = manifest.folders.find { it.id == noteEntry.folderId }?.name ?: "Main"
-                                        CherryPickNoteItem(
-                                            entry = noteEntry,
-                                            folderName = folderName,
-                                            isRestoring = isRestoring,
-                                            onCherryPick = {
-                                                selectedSnapshotId?.let { sId ->
-                                                    onCherryPickNote(sId, noteEntry.id)
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Button(
-                    onClick = onDismiss,
-                    enabled = !isRestoring,
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent)
-                ) {
-                    Text("Done", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-
-    // Confirmation Alert for Restoring Entire Snapshot
-    if (showRestoreAllConfirm && selectedSnapshotId != null) {
-        val count = selectedManifest?.notes?.size ?: 0
-        AlertDialog(
-            onDismissRequest = { showRestoreAllConfirm = false },
-            title = {
-                Text(
-                    text = "Restore Entire Snapshot?",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            },
-            text = {
-                Text(
-                    text = "This will restore $count note${if (count == 1) "" else "s"} from this snapshot into your library. Existing notes with matching IDs will be updated.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showRestoreAllConfirm = false
-                        selectedSnapshotId?.let { onRestoreSnapshot(it) }
-                    }
-                ) {
-                    Text("Restore All")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRestoreAllConfirm = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Prune History Confirmation Dialog
-    if (pendingPruneConfirmAction != null) {
-        AlertDialog(
-            onDismissRequest = {
-                pendingPruneConfirmAction = null
-                pendingPruneConfirmMessage = null
-            },
-            title = {
-                Text(
-                    text = "Prune Snapshot History?",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            },
-            text = {
-                Text(
-                    text = pendingPruneConfirmMessage ?: "This will permanently remove selected snapshots and delete any unreferenced files in storage.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val action = pendingPruneConfirmAction
-                        pendingPruneConfirmAction = null
-                        pendingPruneConfirmMessage = null
-                        action?.invoke()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Prune History")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        pendingPruneConfirmAction = null
-                        pendingPruneConfirmMessage = null
-                    }
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Delete Single Snapshot Confirmation Dialog
-    if (snapshotToDelete != null) {
-        val snap = snapshotToDelete!!
-        AlertDialog(
-            onDismissRequest = { snapshotToDelete = null },
-            title = {
-                Text(
-                    text = "Delete Snapshot?",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            },
-            text = {
-                Text(
-                    text = "Are you sure you want to delete the snapshot from ${snap.formattedDate}? Unreferenced note blobs will be removed to free storage.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        snapshotToDelete = null
-                        executePrune { BackupManager.deleteSnapshot(context, treeUri, snap.id) }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { snapshotToDelete = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun TimelineCard(
-    summary: TimelineSnapshotSummary,
-    onClick: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val isDark = LocalIsDarkTheme.current
-    Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = AppleColors.secondaryGroupedBackground(isDark),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+                AcHairlineHorizontal()
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surface2)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = summary.formattedDate,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "HOLD 450MS TO DELETE / RESTORE",
+                        style = AcType.monoTelemetry.copy(fontSize = 10.sp),
+                        color = palette.inkSubtle
                     )
-                    TriggerBadge(trigger = summary.trigger)
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Text(
-                    text = "${summary.totalNotes} note${if (summary.totalNotes == 1) "" else "s"} • ${summary.totalFolders} folder${if (summary.totalFolders == 1) "" else "s"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                if (summary.summary.isNotBlank()) {
-                    Text(
-                        text = summary.summary,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    AcButton(
+                        text = "Done",
+                        variant = AcButtonVariant.PRIMARY,
+                        enabled = !isRestoring && !isPruning,
+                        onClick = onDismiss,
+                        horizontalPadding = 16.dp
                     )
                 }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete snapshot",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = "View Details",
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                    modifier = Modifier.size(20.dp)
-                )
             }
         }
     }
 }
 
 @Composable
-private fun CherryPickNoteItem(
+private fun TimelineRow(
+    summary: TimelineSnapshotSummary,
+    zebraBg: androidx.compose.ui.graphics.Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AcTheme.palette
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(zebraBg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = summary.formattedDate,
+                    style = AcType.monoReadout.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = palette.ink
+                )
+                TriggerBadge(trigger = summary.trigger)
+            }
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "%02d NOTES  ·  %02d FLD",
+                    summary.totalNotes,
+                    summary.totalFolders
+                ),
+                style = AcType.monoTelemetry.copy(fontSize = 10.5.sp),
+                color = palette.inkMuted
+            )
+            if (summary.summary.isNotBlank()) {
+                Text(
+                    text = summary.summary,
+                    fontSize = 12.sp,
+                    color = palette.inkSubtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Inline 450ms hold-to-sweep delete (NO confirmation dialog!)
+        AcHoldToConfirmButton(
+            label = "Hold",
+            icon = Icons.Default.Delete,
+            compact = true,
+            enabled = enabled,
+            height = 34.dp,
+            onConfirm = onDelete,
+            modifier = Modifier.width(38.dp)
+        )
+
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = "Inspect",
+            tint = palette.inkSubtle,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun CherryPickNoteRow(
     entry: SnapshotNoteEntry,
     folderName: String,
+    zebraBg: androidx.compose.ui.graphics.Color,
     isRestoring: Boolean,
     onCherryPick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-        modifier = Modifier.fillMaxWidth()
+    val palette = AcTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(zebraBg)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = entry.title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Folder: $folderName • ${entry.previewText}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            OutlinedButton(
-                onClick = onCherryPick,
-                enabled = !isRestoring,
-                shape = RoundedCornerShape(6.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                Text(
-                    text = "Cherry-pick",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                )
-            }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${folderName.uppercase()} // ${entry.previewText}",
+                style = AcType.monoTelemetry.copy(fontSize = 10.5.sp),
+                color = palette.inkSubtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+        AcButton(
+            text = "Restore",
+            variant = AcButtonVariant.SECONDARY,
+            enabled = !isRestoring,
+            height = 34.dp,
+            horizontalPadding = 10.dp,
+            onClick = onCherryPick
+        )
     }
 }
 
 @Composable
 private fun TriggerBadge(trigger: String) {
+    val palette = AcTheme.palette
     val isAuto = trigger.startsWith("Auto", ignoreCase = true)
-    val bgColor = if (isAuto) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer
-    val textColor = if (isAuto) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
-    val label = if (isAuto) "Auto" else "Manual"
-
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bgColor)
+            .clip(AcTokens.ShapeInner)
+            .background(if (isAuto) palette.surface3 else palette.accent.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
-            ),
-            color = textColor
+            text = if (isAuto) "AUTO" else "MANUAL",
+            style = AcType.monoTelemetry.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+            color = if (isAuto) palette.inkMuted else palette.accent
         )
     }
 }

@@ -1,50 +1,51 @@
 package app.goodboy13.bignotes.ui.sidebar
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.goodboy13.bignotes.ui.components.AppleGlassSurface
+import app.goodboy13.bignotes.ui.components.AcHairlineHorizontal
+import app.goodboy13.bignotes.ui.components.AcIconButton
+import app.goodboy13.bignotes.ui.components.AcSectionLabel
+import app.goodboy13.bignotes.ui.components.AcTelemetryEmptyState
 import app.goodboy13.bignotes.ui.components.InPlaceRenameField
 import app.goodboy13.bignotes.ui.components.SwipeToRevealItem
+import app.goodboy13.bignotes.ui.components.acThinScrollbar
 import app.goodboy13.bignotes.ui.model.FolderItem
-import app.goodboy13.bignotes.ui.theme.AppleColors
+import app.goodboy13.bignotes.ui.theme.AcPalette
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
-import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
-import app.goodboy13.bignotes.ui.theme.tactileScale
+import app.goodboy13.bignotes.ui.theme.tactilePress
+import java.util.Locale
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FoldersSidebar(
     folders: List<FolderItem>,
@@ -57,138 +58,100 @@ fun FoldersSidebar(
     isDarkMode: Boolean = false,
     onToggleDarkMode: () -> Unit = {},
     onToggleCollapse: (() -> Unit)? = null,
-    statusBarHeight: Dp = 0.dp,
+    totalNotesCount: Int = 0,
+    topOffset: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
+    val palette = AcTheme.palette
     var editingFolderId by remember { mutableStateOf<String?>(null) }
-    val isDark = LocalIsDarkTheme.current
-    val reducedMotion = rememberReducedMotion()
-    val haptic = LocalHapticFeedback.current
-    val accent = AppleColors.systemBlue(isDark)
-    val columnBg = if (isDark) Color(0xFF141416) else AppleColors.GroupedBgLight
+    val listState = rememberLazyListState()
 
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .background(columnBg)
+            .background(palette.surface1)
     ) {
-        if (statusBarHeight > 0.dp) {
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(statusBarHeight)
-            )
+        if (topOffset > 0.dp) {
+            Spacer(modifier = Modifier.fillMaxWidth().height(topOffset))
         }
 
-        // Pure iPadOS Folders Header
+        // Docked header strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 10.dp),
+                .height(AcTokens.HeaderHeight)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (onToggleCollapse != null) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleCollapse()
-                        },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuOpen,
-                            contentDescription = "Collapse Folders",
-                            tint = accent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    AcIconButton(
+                        icon = Icons.AutoMirrored.Filled.MenuOpen,
+                        contentDescription = "Collapse Folders",
+                        onClick = onToggleCollapse,
+                        size = 32.dp,
+                        iconSize = 17.dp
+                    )
                 }
-                Text(
-                    text = "Folders",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        letterSpacing = (-0.3).sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                AcSectionLabel(text = "Folders")
             }
 
-            val addInteraction = remember { MutableInteractionSource() }
-            val isAddPressed by addInteraction.collectIsPressedAsState()
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .tactileScale(isPressed = isAddPressed, pressedScale = 0.88f, reducedMotion = reducedMotion)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = if (isDark) 0.22f else 0.12f))
-                    .clickable(interactionSource = addInteraction, indication = null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onAddFolder()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CreateNewFolder,
-                    contentDescription = "New Folder",
-                    tint = accent,
-                    modifier = Modifier.size(17.dp)
-                )
-            }
+            AcIconButton(
+                icon = Icons.Default.CreateNewFolder,
+                contentDescription = "New Folder",
+                onClick = onAddFolder,
+                size = 32.dp,
+                iconSize = 17.dp,
+                tint = palette.accent
+            )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(AppleColors.separator(isDark))
-        )
+        AcHairlineHorizontal()
 
-        // Folders List with pure iOS Swipe-to-Reveal Delete
+        // Folders List (tonal zebra bands + 450ms hold-to-sweep delete on swipe)
         if (folders.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .padding(12.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "No folders",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                AcTelemetryEmptyState(
+                    statusLine = "NO FOLDERS // 0",
+                    actionLabel = "New Folder",
+                    onAction = onAddFolder
                 )
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .weight(1f)
+                    .acThinScrollbar(listState, palette.surface4),
+                contentPadding = PaddingValues(AcTokens.PadContainer),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(folders, key = { it.id }) { folder ->
+                itemsIndexed(folders, key = { _, f -> f.id }) { index, folder ->
                     val isSelected = folder.id == selectedFolderId
                     val isEditing = folder.id == editingFolderId
+                    val zebraBg = if (index % 2 == 1) palette.surface2 else palette.surface1
                     SwipeToRevealItem(
                         onDelete = { onFolderDelete(folder.id) },
-                        revealWidthDp = 48,
-                        shape = RoundedCornerShape(10.dp),
-                        foregroundColor = columnBg,
+                        revealWidthDp = 52,
+                        shape = AcTokens.ShapeInner,
+                        foregroundColor = zebraBg,
                         modifier = Modifier.animateItem()
                     ) {
                         FolderRowItem(
                             folder = folder,
                             isSelected = isSelected,
                             isEditing = isEditing,
+                            baseBg = zebraBg,
                             onClick = { onFolderSelect(folder.id) },
                             onLongClick = { editingFolderId = folder.id },
                             onCommitRename = { newName ->
@@ -202,72 +165,30 @@ fun FoldersSidebar(
             }
         }
 
-        // Bottom Frosted Dock (Theme Toggle & Settings)
-        AppleGlassSurface(
-            shape = RoundedCornerShape(16.dp),
-            elevation = 4.dp,
-            alpha = 0.92f,
+        AcHairlineHorizontal()
+
+        // Quiet mono telemetry footer (zero duplicated toolbar chrome)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .height(AcTokens.StatusBarHeight)
+                .background(palette.surface2)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleDarkMode()
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    AnimatedContent(
-                        targetState = isDarkMode,
-                        transitionSpec = {
-                            (fadeIn(BigNotesMotion.enterTween(190, reducedMotion)) +
-                                scaleIn(initialScale = 0.78f, animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion)))
-                                .togetherWith(
-                                    fadeOut(BigNotesMotion.exitTween(130, reducedMotion)) +
-                                        scaleOut(targetScale = 0.78f, animationSpec = BigNotesMotion.exitTween(130, reducedMotion))
-                                )
-                        },
-                        label = "FoldersThemeToggleAnimation"
-                    ) { dark ->
-                        Icon(
-                            imageVector = if (dark) Icons.Default.DarkMode else Icons.Default.LightMode,
-                            contentDescription = if (dark) "Switch to Light Mode" else "Switch to Dark Mode",
-                            tint = if (dark) AppleColors.SystemYellowDark else AppleColors.SystemOrangeLight,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(0.75.dp)
-                        .height(18.dp)
-                        .background(AppleColors.separator(isDark))
-                )
-
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenSettings()
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
+            Text(
+                text = String.format(Locale.US, "%02d FLD", folders.size),
+                style = AcType.monoTelemetry.copy(fontSize = 10.5.sp),
+                color = palette.inkSubtle,
+                maxLines = 1
+            )
+            Text(
+                text = String.format(Locale.US, "%02d TOT", totalNotesCount),
+                style = AcType.monoTelemetry.copy(fontSize = 10.5.sp),
+                color = palette.inkSubtle,
+                maxLines = 1
+            )
         }
     }
 }
@@ -278,25 +199,26 @@ private fun FolderRowItem(
     folder: FolderItem,
     isSelected: Boolean,
     isEditing: Boolean,
+    baseBg: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCommitRename: (String) -> Unit,
     onCancelRename: () -> Unit
 ) {
-    val isDark = LocalIsDarkTheme.current
+    val palette = AcTheme.palette
     val reducedMotion = rememberReducedMotion()
-    val accent = AppleColors.systemBlue(isDark)
-    val shape = RoundedCornerShape(10.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
 
+    val targetBg = when {
+        isSelected -> palette.surface3
+        isHovered -> palette.surface3.copy(alpha = 0.7f)
+        else -> baseBg
+    }
     val backgroundColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            accent.copy(alpha = if (isDark) 0.24f else 0.13f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = BigNotesMotion.snappyTween(150, reducedMotion),
+        targetValue = targetBg,
+        animationSpec = BigNotesMotion.fastTween(reducedMotion = reducedMotion),
         label = "folderRowBg"
     )
 
@@ -307,78 +229,73 @@ private fun FolderRowItem(
             onClick = onClick,
             onLongClick = onLongClick
         )
-    } else {
-        Modifier
-    }
+    } else Modifier
 
-    val folderColor = remember(folder.id, accent) {
-        FolderColorManager.getFolderColor(folder.id, accent)
+    val folderPigment = remember(folder.id, palette) {
+        FolderColorManager.getFolderColor(folder.id, palette)
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .tactileScale(
-                isPressed = isPressed && !isEditing,
-                pressedScale = 0.97f,
-                reducedMotion = reducedMotion
-            )
-            .clip(shape)
+            .heightIn(min = 40.dp)
+            .tactilePress(isPressed = isPressed && !isEditing, reducedMotion = reducedMotion)
+            .clip(AcTokens.ShapeInner)
             .background(backgroundColor)
-            .then(clickModifier)
-            .padding(horizontal = 9.dp, vertical = if (isEditing) 5.dp else 8.dp),
+            .hoverable(interactionSource = interactionSource, enabled = !isEditing)
+            .then(clickModifier),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Left 2dp accent indicator bar for active selection
         Box(
             modifier = Modifier
-                .size(26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(folderColor.copy(alpha = if (isSelected) 0.22f else 0.14f)),
-            contentAlignment = Alignment.Center
+                .width(2.dp)
+                .height(if (isSelected) 22.dp else 0.dp)
+                .background(if (isSelected) palette.accent else Color.Transparent)
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp, vertical = if (isEditing) 4.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = if (isSelected) Icons.Default.FolderOpen else Icons.Default.Folder,
                 contentDescription = null,
-                tint = folderColor,
-                modifier = Modifier.size(16.dp)
+                tint = if (isSelected) folderPigment else folderPigment.copy(alpha = 0.80f),
+                modifier = Modifier.size(15.dp)
             )
-        }
 
-        Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-        if (isEditing) {
-            InPlaceRenameField(
-                initialText = folder.name,
-                onCommit = onCommitRename,
-                onCancel = onCancelRename,
-                modifier = Modifier.weight(1f),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.5.sp
+            if (isEditing) {
+                InPlaceRenameField(
+                    initialText = folder.name,
+                    onCommit = onCommitRename,
+                    onCancel = onCancelRename,
+                    modifier = Modifier.weight(1f),
+                    textStyle = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp
+                    )
                 )
-            )
-        } else {
-            Text(
-                text = folder.name,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 13.5.sp
-                ),
-                color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-
-            if (folder.noteCount > 0) {
+            } else {
                 Text(
-                    text = "${folder.noteCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = folder.name,
+                    fontFamily = androidx.compose.material3.MaterialTheme.typography.bodyMedium.fontFamily,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontSize = 13.5.sp,
+                    color = if (isSelected) palette.ink else palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Text(
+                    text = String.format(Locale.US, "%02d", folder.noteCount),
+                    style = AcType.monoReadout.copy(fontSize = 11.sp),
+                    color = if (isSelected) palette.accent else palette.inkSubtle,
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }
@@ -386,27 +303,13 @@ private fun FolderRowItem(
     }
 }
 
+/**
+ * 4-Tone Studio Pigments for restrained, cohesive folder encoding.
+ */
 object FolderColorManager {
-    private val BASE_COLORS = listOf(
-        Color(0xFFFF9500), // Apple Orange
-        Color(0xFF007AFF), // Apple Blue
-        Color(0xFF34C759), // Apple Green
-        Color(0xFFFF2D55), // Apple Pink
-        Color(0xFFAF52DE), // Apple Purple
-        Color(0xFF5856D6), // Apple Indigo
-        Color(0xFF30B0C7), // Apple Teal
-        Color(0xFFFF3B30), // Apple Red
-        Color(0xFF32ADE6), // Apple Cyan
-        Color(0xFFE5A900)  // Apple Gold
-    )
-
-    fun getFolderColor(folderId: String, themePrimary: Color): Color {
-        val index = (folderId.hashCode().toLong() and 0x7FFFFFFF).toInt() % BASE_COLORS.size
-        val base = BASE_COLORS[index]
-        val tintRatio = 0.14f
-        val r = base.red * (1f - tintRatio) + themePrimary.red * tintRatio
-        val g = base.green * (1f - tintRatio) + themePrimary.green * tintRatio
-        val b = base.blue * (1f - tintRatio) + themePrimary.blue * tintRatio
-        return Color(r, g, b, 1f)
+    fun getFolderColor(folderId: String, palette: AcPalette): Color {
+        val pigments = palette.studioPigments
+        val index = (folderId.hashCode().toLong() and 0x7FFFFFFF).toInt() % pigments.size
+        return pigments[index]
     }
 }

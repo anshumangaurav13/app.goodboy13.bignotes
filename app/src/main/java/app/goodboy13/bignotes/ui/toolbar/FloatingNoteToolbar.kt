@@ -1,7 +1,11 @@
 package app.goodboy13.bignotes.ui.toolbar
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,18 +14,19 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +43,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -48,14 +53,18 @@ import app.goodboy13.bignotes.core.model.BezierControlPoints
 import app.goodboy13.bignotes.core.model.InkBleedConfig
 import app.goodboy13.bignotes.core.model.PressureCurveDefaults
 import app.goodboy13.bignotes.core.model.VelocityCurveDefaults
-import app.goodboy13.bignotes.ui.components.AppleGlassSurface
-import app.goodboy13.bignotes.ui.theme.AppleColors
+import app.goodboy13.bignotes.ui.components.AcHairlineHorizontal
+import app.goodboy13.bignotes.ui.components.AcHairlineVertical
+import app.goodboy13.bignotes.ui.components.AcKeycap
+import app.goodboy13.bignotes.ui.components.AcOverlaySurface
+import app.goodboy13.bignotes.ui.theme.AcTheme
+import app.goodboy13.bignotes.ui.theme.AcTokens
+import app.goodboy13.bignotes.ui.theme.AcType
 import app.goodboy13.bignotes.ui.theme.BigNotesMotion
 import app.goodboy13.bignotes.ui.theme.CustomIcons
 import app.goodboy13.bignotes.ui.theme.InkColorItem
-import app.goodboy13.bignotes.ui.theme.LocalIsDarkTheme
 import app.goodboy13.bignotes.ui.theme.rememberReducedMotion
-import app.goodboy13.bignotes.ui.theme.tactileScale
+import app.goodboy13.bignotes.ui.theme.tactilePress
 import kotlin.math.roundToInt
 
 enum class DockEdge {
@@ -66,9 +75,12 @@ enum class DockEdge {
 }
 
 /**
- * Pure Apple PencilKit-inspired collapsible floating toolbar that morphs cleanly
- * between horizontal (TOP/BOTTOM) and vertical (LEFT/RIGHT) layouts.
- * Pen settings / live tuning is opened by holding any writing pen tool.
+ * Floating draggable edge-snapping toolbar styled strictly in Alabaster & Charcoal (v1.0):
+ * - Crisp 1dp hairline border + low-alpha micro-lift shadow (`AcOverlaySurface`), ZERO backdrop blur.
+ * - Concentric geometry: 6dp outer / 4dp padding / 2dp inner controls.
+ * - Stacked CAD labels (icon over uppercase micro-label) + hover-only shortcut keycaps.
+ * - Drag handle lets users reposition freely and snap cleanly to TOP, BOTTOM, LEFT, or RIGHT.
+ * - Hold any writing pen tool (or tap TUNE) for the non-modal Ink & Feel popover.
  */
 @Composable
 fun FloatingNoteToolbar(
@@ -96,6 +108,8 @@ fun FloatingNoteToolbar(
     statusBarHeightPx: Float = 0f,
     headerReservedRightPx: Float = 0f,
     headerReservedBottomPx: Float = 0f,
+    bottomBarHeightPx: Float = 0f,
+    onRailThicknessChanged: ((DockEdge, Dp) -> Unit)? = null,
     inkBleedConfig: InkBleedConfig = InkBleedConfig.DEFAULT,
     onInkBleedConfigChange: ((InkBleedConfig) -> Unit)? = null,
     strokeStabilizationEnabled: Boolean = true,
@@ -107,10 +121,11 @@ fun FloatingNoteToolbar(
     pressureBezier: BezierControlPoints = PressureCurveDefaults.STANDARD,
     onPressureBezierChange: ((BezierControlPoints) -> Unit)? = null,
     velocityBezier: BezierControlPoints = VelocityCurveDefaults.CALLIGRAPHIC,
-    onVelocityBezierChange: ((VelocityControlPointsAlias) -> Unit)? = null,
+    onVelocityBezierChange: ((BezierControlPoints) -> Unit)? = null,
     onOpenPenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val palette = AcTheme.palette
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val reducedMotion = rememberReducedMotion()
@@ -120,7 +135,7 @@ fun FloatingNoteToolbar(
     val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
 
     var dockEdge by remember { mutableStateOf(initialDockEdge) }
-    var posFraction by remember { mutableFloatStateOf(initialPosFraction.coerceIn(0.15f, 0.85f)) }
+    var posFraction by remember { mutableFloatStateOf(initialPosFraction.coerceIn(0.10f, 0.90f)) }
     var isCollapsed by remember { mutableStateOf(initialIsCollapsed) }
 
     var isDragging by remember { mutableStateOf(false) }
@@ -134,6 +149,7 @@ fun FloatingNoteToolbar(
     var pencilAnchor by remember { mutableStateOf(Offset.Zero) }
     var highlighterAnchor by remember { mutableStateOf(Offset.Zero) }
     var eraserAnchor by remember { mutableStateOf(Offset.Zero) }
+    var colorAnchor by remember { mutableStateOf(Offset.Zero) }
     var collapsedToolAnchor by remember { mutableStateOf(Offset.Zero) }
 
     val activeToolAnchor = if (isCollapsed) {
@@ -142,9 +158,14 @@ fun FloatingNoteToolbar(
         when (activeTool) {
             ActiveTool.PENCIL -> pencilAnchor
             ActiveTool.HIGHLIGHTER -> highlighterAnchor
-            ActiveTool.PRECISION_ERASER -> eraserAnchor
+            ActiveTool.PRECISION_ERASER, ActiveTool.WHOLE_STROKE_ERASER -> eraserAnchor
             else -> fountainPenAnchor
         }
+    }
+
+    var lastValidAnchor by remember { mutableStateOf(Offset.Zero) }
+    if (activeToolAnchor != Offset.Zero) {
+        lastValidAnchor = activeToolAnchor
     }
 
     var lastWritingTool by remember { mutableStateOf(ActiveTool.FOUNTAIN_PEN) }
@@ -153,74 +174,60 @@ fun FloatingNoteToolbar(
     }
 
     var lastEraserMode by remember { mutableStateOf(ActiveTool.PRECISION_ERASER) }
+    if (activeTool == ActiveTool.PRECISION_ERASER || activeTool == ActiveTool.WHOLE_STROKE_ERASER) {
+        lastEraserMode = activeTool
+    }
 
+    val topSafeY = maxOf(statusBarHeightPx, headerReservedBottomPx)
+    val edgeGapPx = with(density) { 10.dp.toPx() }
     val snappedTargetOffset = remember(
         dockEdge, posFraction, toolbarSizePx, screenWidthPx, screenHeightPx,
-        sidebarOffsetPx, statusBarHeightPx, headerReservedRightPx, headerReservedBottomPx
+        sidebarOffsetPx, topSafeY, bottomBarHeightPx
     ) {
         val tw = toolbarSizePx.width.toFloat()
         val th = toolbarSizePx.height.toFloat()
-        val edgePad = with(density) { 8.dp.toPx() }
-        val topBaseY = statusBarHeightPx + with(density) { 10.dp.toPx() }
+        val minX = sidebarOffsetPx + edgeGapPx
+        val maxX = maxOf(minX, screenWidthPx - tw - edgeGapPx)
+        val minY = topSafeY + edgeGapPx
+        val maxY = maxOf(minY, screenHeightPx - bottomBarHeightPx - th - edgeGapPx)
 
         when (dockEdge) {
             DockEdge.TOP -> {
-                val baseMinX = sidebarOffsetPx + edgePad
-                val maxAvailableBesideHeader = screenWidthPx - edgePad - (maxOf(sidebarOffsetPx, headerReservedRightPx) + edgePad)
-                val fitsBesideHeader = headerReservedRightPx <= 0f || maxAvailableBesideHeader >= tw
-                val minX = if (fitsBesideHeader && headerReservedRightPx > 0f) {
-                    maxOf(baseMinX, headerReservedRightPx + edgePad)
-                } else {
-                    baseMinX
-                }
-                val maxX = maxOf(minX, screenWidthPx - tw - edgePad)
-                val clampedX = ((screenWidthPx - tw) * posFraction).coerceIn(minX, maxX)
-                val targetY = if (fitsBesideHeader) {
-                    topBaseY
-                } else {
-                    maxOf(topBaseY, headerReservedBottomPx + edgePad)
-                }
-                Offset(clampedX, targetY)
+                val centerBias = sidebarOffsetPx + (screenWidthPx - sidebarOffsetPx - tw) * posFraction
+                Offset(centerBias.coerceIn(minX, maxX), minY)
             }
             DockEdge.BOTTOM -> {
-                val minX = sidebarOffsetPx + edgePad
-                val maxX = maxOf(minX, screenWidthPx - tw - edgePad)
-                val clampedX = ((screenWidthPx - tw) * posFraction).coerceIn(minX, maxX)
-                Offset(clampedX, maxOf(edgePad, screenHeightPx - th - with(density) { 18.dp.toPx() }))
+                val centerBias = sidebarOffsetPx + (screenWidthPx - sidebarOffsetPx - tw) * posFraction
+                Offset(centerBias.coerceIn(minX, maxX), maxY)
             }
             DockEdge.LEFT -> {
-                val minY = maxOf(statusBarHeightPx, headerReservedBottomPx) + edgePad
-                val maxY = maxOf(minY, screenHeightPx - th - edgePad)
-                val clampedY = ((screenHeightPx - th) * posFraction).coerceIn(minY, maxY)
-                Offset(sidebarOffsetPx + with(density) { 10.dp.toPx() }, clampedY)
+                val centerY = topSafeY + (screenHeightPx - topSafeY - bottomBarHeightPx - th) * posFraction
+                Offset(minX, centerY.coerceIn(minY, maxY))
             }
             DockEdge.RIGHT -> {
-                val minY = statusBarHeightPx + edgePad
-                val maxY = maxOf(minY, screenHeightPx - th - edgePad)
-                val clampedY = ((screenHeightPx - th) * posFraction).coerceIn(minY, maxY)
-                Offset(maxOf(edgePad, screenWidthPx - tw - with(density) { 10.dp.toPx() }), clampedY)
+                val centerY = topSafeY + (screenHeightPx - topSafeY - bottomBarHeightPx - th) * posFraction
+                Offset(maxX, centerY.coerceIn(minY, maxY))
             }
         }
     }
 
     val animatedOffset by animateOffsetAsState(
         targetValue = if (isDragging) liveDragOffset else snappedTargetOffset,
-        animationSpec = if (isDragging || reducedMotion) snap() else spring(
-            stiffness = 440f,
-            dampingRatio = 0.78f
+        animationSpec = if (isDragging || reducedMotion) snap() else tween(
+            durationMillis = BigNotesMotion.BASE_MS,
+            easing = BigNotesMotion.EaseSettle
         ),
-        label = "FloatingToolbarPositionAnimation"
+        label = "floatingToolbarOffset"
     )
 
-    val toolbarDragScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.03f else 1.0f,
-        animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion),
-        label = "FloatingToolbarDragScale"
+    val dragScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.02f else 1.0f,
+        animationSpec = BigNotesMotion.fastTween(reducedMotion = reducedMotion),
+        label = "floatingToolbarScale"
     )
 
-    var lastValidAnchor by remember { mutableStateOf(Offset.Zero) }
-    if (activeToolAnchor != Offset.Zero) {
-        lastValidAnchor = activeToolAnchor
+    LaunchedEffect(dockEdge) {
+        onRailThicknessChanged?.invoke(dockEdge, 0.dp)
     }
 
     val onDragStartHandler = {
@@ -234,9 +241,13 @@ fun FloatingNoteToolbar(
     val onDragDeltaHandler: (Offset) -> Unit = { delta ->
         val tw = toolbarSizePx.width.toFloat()
         val th = toolbarSizePx.height.toFloat()
+        val minX = sidebarOffsetPx + edgeGapPx
+        val maxX = maxOf(minX, screenWidthPx - tw - edgeGapPx)
+        val minY = topSafeY + edgeGapPx
+        val maxY = maxOf(minY, screenHeightPx - bottomBarHeightPx - th - edgeGapPx)
         liveDragOffset = Offset(
-            (liveDragOffset.x + delta.x).coerceIn(0f, maxOf(0f, screenWidthPx - tw)),
-            (liveDragOffset.y + delta.y).coerceIn(0f, maxOf(0f, screenHeightPx - th))
+            (liveDragOffset.x + delta.x).coerceIn(minX, maxX),
+            (liveDragOffset.y + delta.y).coerceIn(minY, maxY)
         )
     }
 
@@ -244,13 +255,15 @@ fun FloatingNoteToolbar(
         isDragging = false
         val tw = toolbarSizePx.width.toFloat()
         val th = toolbarSizePx.height.toFloat()
-        val centerX = liveDragOffset.x + tw / 2f
-        val centerY = liveDragOffset.y + th / 2f
+        val usableW = (screenWidthPx - sidebarOffsetPx).coerceAtLeast(1f)
+        val usableH = (screenHeightPx - topSafeY - bottomBarHeightPx).coerceAtLeast(1f)
+        val relCenterX = (liveDragOffset.x + tw * 0.5f) - sidebarOffsetPx
+        val relCenterY = (liveDragOffset.y + th * 0.5f) - topSafeY
 
-        val distTop = centerY
-        val distBottom = screenHeightPx - centerY
-        val distLeft = centerX
-        val distRight = screenWidthPx - centerX
+        val distTop = relCenterY
+        val distBottom = usableH - relCenterY
+        val distLeft = relCenterX
+        val distRight = usableW - relCenterX
 
         val newEdge = when (minOf(distTop, distBottom, distLeft, distRight)) {
             distTop -> DockEdge.TOP
@@ -260,71 +273,67 @@ fun FloatingNoteToolbar(
         }
         dockEdge = newEdge
         posFraction = if (newEdge.isHorizontal) {
-            (centerX / screenWidthPx).coerceIn(0.15f, 0.85f)
+            ((relCenterX - tw * 0.5f) / (usableW - tw).coerceAtLeast(1f)).coerceIn(0.0f, 1.0f)
         } else {
-            (centerY / screenHeightPx).coerceIn(0.15f, 0.85f)
+            ((relCenterY - th * 0.5f) / (usableH - th).coerceAtLeast(1f)).coerceIn(0.0f, 1.0f)
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDockStateChanged(dockEdge, posFraction, isCollapsed)
     }
 
+    val isHorizontal = dockEdge.isHorizontal
+    val maxToolbarWidthDp = with(density) { (screenWidthPx - sidebarOffsetPx - 20.dp.toPx()).coerceAtLeast(120f).toDp() }
+    val maxToolbarHeightDp = with(density) { (screenHeightPx - topSafeY - bottomBarHeightPx - 20.dp.toPx()).coerceAtLeast(120f).toDp() }
+
     Box(modifier = modifier.fillMaxSize()) {
-        // Staging scrim backdrop ONLY for radial flyout (tuning popover stays non-modal so user can draw beside it!)
-        AnimatedVisibility(
-            visible = isRadialOpen,
-            enter = fadeIn(animationSpec = BigNotesMotion.enterTween(160, reducedMotion)),
-            exit = fadeOut(animationSpec = BigNotesMotion.exitTween(120, reducedMotion))
-        ) {
+        // Transparent outside tap target (ZERO dim backdrop)
+        if (isRadialOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.14f))
+                    .background(Color.Transparent)
                     .pointerInput(Unit) {
                         detectTapGestures(onTap = { isRadialOpen = false })
                     }
             )
         }
 
-        // Unified Pure Apple Frosted Glass Toolbar Pill
-        AppleGlassSurface(
-            shape = RoundedCornerShape(26.dp),
-            elevation = if (isDragging) 16.dp else 10.dp,
-            alpha = 0.92f,
+        // Floating Crisp Hairline + Micro-Lift Toolbar (ZERO backdrop blur)
+        AcOverlaySurface(
+            shape = AcTokens.ShapeOuter,
+            color = palette.surface1,
+            elevation = if (isDragging) 10.dp else AcTokens.OverlayElevation,
             modifier = Modifier
-                .offset {
-                    IntOffset(
-                        animatedOffset.x.roundToInt(),
-                        animatedOffset.y.roundToInt()
-                    )
-                }
+                .offset { IntOffset(animatedOffset.x.roundToInt(), animatedOffset.y.roundToInt()) }
                 .graphicsLayer {
-                    scaleX = toolbarDragScale
-                    scaleY = toolbarDragScale
+                    scaleX = dragScale
+                    scaleY = dragScale
                 }
                 .onSizeChanged { toolbarSizePx = it }
         ) {
             Box(
                 modifier = Modifier.animateContentSize(
-                    animationSpec = BigNotesMotion.iosSpring(
-                        dampingRatio = 0.78f,
-                        stiffness = 440f,
-                        reducedMotion = reducedMotion
+                    animationSpec = if (reducedMotion) snap() else tween(
+                        durationMillis = BigNotesMotion.BASE_MS,
+                        easing = BigNotesMotion.EaseSettle
                     )
                 )
             ) {
-                val isHorizontal = dockEdge.isHorizontal
-                val innerContent: @Composable () -> Unit = {
-                    DragHandle(
+                val contentBlock: @Composable () -> Unit = {
+                    FloatingDragHandle(
                         isHorizontal = isHorizontal,
                         onDragStart = onDragStartHandler,
                         onDragDelta = onDragDeltaHandler,
                         onDragEnd = onDragEndHandler
                     )
 
-                    if (isHorizontal) Spacer(modifier = Modifier.width(4.dp))
-                    else Spacer(modifier = Modifier.height(4.dp))
+                    if (isHorizontal) {
+                        AcHairlineVertical(modifier = Modifier.height(26.dp).padding(horizontal = 2.dp))
+                    } else {
+                        AcHairlineHorizontal(modifier = Modifier.width(34.dp).padding(vertical = 2.dp))
+                    }
 
-                    ToolbarBody(
+                    ToolRailContent(
                         isHorizontal = isHorizontal,
                         isCollapsed = isCollapsed,
                         activeTool = activeTool,
@@ -334,21 +343,16 @@ fun FloatingNoteToolbar(
                         selectedColorIndex = selectedColorIndex,
                         canUndo = canUndo,
                         canRedo = canRedo,
-                        zoomScale = zoomScale,
-                        dockEdge = dockEdge,
+                        isTuningOpen = isTuningOpen,
                         onToolChange = { tool ->
                             isRadialOpen = false
                             onToolChange(tool)
                         },
                         onSelectOrToggleRadial = { tool ->
                             isTuningOpen = false
-                            if (activeTool != tool) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToolChange(tool)
-                            } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                isRadialOpen = !isRadialOpen
-                            }
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (activeTool != tool) onToolChange(tool)
+                            else isRadialOpen = !isRadialOpen
                         },
                         onEraserModeSwitch = { next ->
                             lastEraserMode = next
@@ -362,65 +366,60 @@ fun FloatingNoteToolbar(
                         onLongClickTool = { tool ->
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             isRadialOpen = false
-                            if (activeTool != tool) {
-                                onToolChange(tool)
-                            }
-                            if (onInkBleedConfigChange != null) {
-                                isTuningOpen = true
-                            } else {
-                                onOpenPenSettings?.invoke()
-                            }
+                            if (activeTool != tool) onToolChange(tool)
+                            if (onInkBleedConfigChange != null) isTuningOpen = true
+                            else onOpenPenSettings?.invoke()
+                        },
+                        onToggleTuning = {
+                            isRadialOpen = false
+                            isTuningOpen = !isTuningOpen
                         },
                         onCollapsedAnchor = { collapsedToolAnchor = it },
                         onFountainAnchor = { fountainPenAnchor = it },
                         onPencilAnchor = { pencilAnchor = it },
                         onHighlighterAnchor = { highlighterAnchor = it },
                         onEraserAnchor = { eraserAnchor = it },
+                        onColorAnchor = { colorAnchor = it },
                         onUndo = onUndo,
                         onRedo = onRedo,
-                        onResetZoom = onResetZoom,
                         onInsertImage = onInsertImage,
-                        onSetCollapsed = { collapsed ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            isCollapsed = collapsed
+                        onSetCollapsed = { nextCollapsed ->
+                            isCollapsed = nextCollapsed
                             isRadialOpen = false
-                            if (collapsed) isTuningOpen = false
-                            onDockStateChanged(dockEdge, posFraction, collapsed)
+                            if (nextCollapsed) isTuningOpen = false
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDockStateChanged(dockEdge, posFraction, nextCollapsed)
                         }
                     )
                 }
 
-                val maxToolbarWidthDp = with(density) {
-                    maxOf(120f, screenWidthPx - sidebarOffsetPx - 16.dp.toPx()).toDp()
-                }
-                val maxToolbarHeightDp = with(density) {
-                    maxOf(120f, screenHeightPx - statusBarHeightPx - 24.dp.toPx()).toDp()
-                }
                 if (isHorizontal) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
                             .widthIn(max = maxToolbarWidthDp)
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .padding(AcTokens.PadContainer)
                     ) {
-                        innerContent()
+                        contentBlock()
                     }
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
                             .heightIn(max = maxToolbarHeightDp)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 5.dp, vertical = 8.dp)
+                            .padding(AcTokens.PadContainer)
                     ) {
-                        innerContent()
+                        contentBlock()
                     }
                 }
             }
         }
 
-        // Anchored Non-Modal Live Canvas Tuning Popover (Opened by holding a pen tool)
+        // Non-modal live Ink & Feel tuning popover
         if (onInkBleedConfigChange != null && toolbarSizePx != IntSize.Zero) {
             InkPenTuningPopover(
                 visible = isTuningOpen && !isRadialOpen,
@@ -447,18 +446,21 @@ fun FloatingNoteToolbar(
             )
         }
 
-        // Adaptive Apple Color & Size Box Popover
-        if (lastValidAnchor != Offset.Zero) {
+        // Crisp hairline color + size + bottom-bar scrubber popover
+        val effectiveAnchor = if (isRadialOpen && colorAnchor != Offset.Zero && activeTool == ActiveTool.LASSO) {
+            colorAnchor
+        } else lastValidAnchor
+        if (effectiveAnchor != Offset.Zero) {
             RadialColorSizeFlyout(
                 visible = isRadialOpen && activeToolAnchor != Offset.Zero,
-                anchorCenterPx = lastValidAnchor,
+                anchorCenterPx = effectiveAnchor,
                 dockEdge = dockEdge,
                 paletteColors = paletteColors,
                 selectedColorIndex = selectedColorIndex,
                 onColorSelect = onColorSelect,
                 strokeSize = strokeSize,
                 onStrokeSizeChange = onStrokeSizeChange,
-                isEraser = activeTool == ActiveTool.PRECISION_ERASER,
+                isEraser = activeTool == ActiveTool.PRECISION_ERASER || activeTool == ActiveTool.WHOLE_STROKE_ERASER,
                 eraserRadius = eraserRadius,
                 onEraserRadiusChange = onEraserRadiusChange,
                 onDismiss = { isRadialOpen = false }
@@ -467,202 +469,21 @@ fun FloatingNoteToolbar(
     }
 }
 
-private typealias VelocityControlPointsAlias = BezierControlPoints
-
 @Composable
-private fun ToolbarBody(
-    isHorizontal: Boolean,
-    isCollapsed: Boolean,
-    activeTool: ActiveTool,
-    lastWritingTool: ActiveTool,
-    lastEraserMode: ActiveTool,
-    paletteColors: List<InkColorItem>,
-    selectedColorIndex: Int,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    zoomScale: Float,
-    dockEdge: DockEdge,
-    onToolChange: (ActiveTool) -> Unit,
-    onSelectOrToggleRadial: (ActiveTool) -> Unit,
-    onEraserModeSwitch: (ActiveTool) -> Unit,
-    onToggleRadial: () -> Unit,
-    onLongClickTool: (ActiveTool) -> Unit,
-    onCollapsedAnchor: (Offset) -> Unit,
-    onFountainAnchor: (Offset) -> Unit,
-    onPencilAnchor: (Offset) -> Unit,
-    onHighlighterAnchor: (Offset) -> Unit,
-    onEraserAnchor: (Offset) -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onResetZoom: (() -> Unit)?,
-    onInsertImage: (() -> Unit)?,
-    onSetCollapsed: (Boolean) -> Unit
-) {
-    val isDark = LocalIsDarkTheme.current
-    val gapModifier = if (isHorizontal) Modifier.width(3.dp) else Modifier.height(3.dp)
-    val smallGapModifier = if (isHorizontal) Modifier.width(2.dp) else Modifier.height(2.dp)
-
-    if (isCollapsed) {
-        WritingToolButton(
-            tool = lastWritingTool,
-            isActive = activeTool == lastWritingTool,
-            currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
-            dockEdge = dockEdge,
-            onToolClick = { onSelectOrToggleRadial(lastWritingTool) },
-            onPositioned = onCollapsedAnchor,
-            onLongClick = { onLongClickTool(lastWritingTool) }
-        )
-
-        Spacer(modifier = gapModifier)
-
-        EraserButton(
-            activeTool = activeTool,
-            lastEraserMode = lastEraserMode,
-            dockEdge = dockEdge,
-            onModeSwitch = onEraserModeSwitch,
-            onPositioned = onEraserAnchor,
-            onToggleRadial = onToggleRadial
-        )
-
-        Spacer(modifier = gapModifier)
-
-        UndoRedoButtons(
-            canUndo = canUndo,
-            canRedo = canRedo,
-            onUndo = onUndo,
-            onRedo = onRedo,
-            isHorizontal = isHorizontal
-        )
-
-        Spacer(modifier = gapModifier)
-
-        AppleToolbarIconButton(
-            icon = Icons.Default.UnfoldMore,
-            contentDescription = "Expand Toolbar",
-            onClick = { onSetCollapsed(false) },
-            iconSize = 18.dp,
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-        )
-    } else {
-        WritingToolButton(
-            tool = ActiveTool.FOUNTAIN_PEN,
-            isActive = activeTool == ActiveTool.FOUNTAIN_PEN,
-            currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
-            dockEdge = dockEdge,
-            onToolClick = { onSelectOrToggleRadial(ActiveTool.FOUNTAIN_PEN) },
-            onPositioned = onFountainAnchor,
-            onLongClick = { onLongClickTool(ActiveTool.FOUNTAIN_PEN) }
-        )
-
-        Spacer(modifier = smallGapModifier)
-
-        WritingToolButton(
-            tool = ActiveTool.PENCIL,
-            isActive = activeTool == ActiveTool.PENCIL,
-            currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black,
-            dockEdge = dockEdge,
-            onToolClick = { onSelectOrToggleRadial(ActiveTool.PENCIL) },
-            onPositioned = onPencilAnchor,
-            onLongClick = { onLongClickTool(ActiveTool.PENCIL) }
-        )
-
-        Spacer(modifier = smallGapModifier)
-
-        WritingToolButton(
-            tool = ActiveTool.HIGHLIGHTER,
-            isActive = activeTool == ActiveTool.HIGHLIGHTER,
-            currentColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Yellow,
-            dockEdge = dockEdge,
-            onToolClick = { onSelectOrToggleRadial(ActiveTool.HIGHLIGHTER) },
-            onPositioned = onHighlighterAnchor,
-            onLongClick = { onLongClickTool(ActiveTool.HIGHLIGHTER) }
-        )
-
-        Spacer(modifier = smallGapModifier)
-
-        EraserButton(
-            activeTool = activeTool,
-            lastEraserMode = lastEraserMode,
-            dockEdge = dockEdge,
-            onModeSwitch = onEraserModeSwitch,
-            onPositioned = onEraserAnchor,
-            onToggleRadial = onToggleRadial
-        )
-
-        Spacer(modifier = smallGapModifier)
-
-        // Lasso
-        val isLasso = activeTool == ActiveTool.LASSO
-        AppleToolbarIconButton(
-            icon = Icons.Default.Gesture,
-            contentDescription = "Lasso Selection",
-            isSelected = isLasso,
-            onClick = { onToolChange(ActiveTool.LASSO) }
-        )
-
-        // Insert Image
-        if (onInsertImage != null) {
-            Spacer(modifier = smallGapModifier)
-            AppleToolbarIconButton(
-                icon = Icons.Default.AddPhotoAlternate,
-                contentDescription = "Insert Image",
-                onClick = onInsertImage
-            )
-        }
-
-        if (isHorizontal) {
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 6.dp)
-                    .width(0.75.dp)
-                    .height(20.dp)
-                    .background(AppleColors.separator(isDark))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 6.dp)
-                    .height(0.75.dp)
-                    .width(20.dp)
-                    .background(AppleColors.separator(isDark))
-            )
-        }
-
-        UndoRedoButtons(
-            canUndo = canUndo,
-            canRedo = canRedo,
-            onUndo = onUndo,
-            onRedo = onRedo,
-            isHorizontal = isHorizontal
-        )
-
-        Spacer(modifier = smallGapModifier)
-        ZoomIndicator(zoomScale = zoomScale, onResetZoom = onResetZoom)
-        Spacer(modifier = smallGapModifier)
-
-        AppleToolbarIconButton(
-            icon = Icons.Default.UnfoldLess,
-            contentDescription = "Collapse Toolbar",
-            onClick = { onSetCollapsed(true) },
-            iconSize = 18.dp,
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-        )
-    }
-}
-
-@Composable
-private fun DragHandle(
+private fun FloatingDragHandle(
     isHorizontal: Boolean,
     onDragStart: () -> Unit,
     onDragDelta: (Offset) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val pillColor = if (isDark) Color.White.copy(alpha = 0.25f) else Color(0xFF3C3C43).copy(alpha = 0.25f)
-
+    val palette = AcTheme.palette
     Box(
         modifier = Modifier
-            .size(if (isHorizontal) 16.dp else 36.dp, if (isHorizontal) 36.dp else 16.dp)
+            .size(
+                width = if (isHorizontal) 18.dp else 48.dp,
+                height = if (isHorizontal) 40.dp else 18.dp
+            )
+            .clip(AcTokens.ShapeInner)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { onDragStart() },
@@ -676,274 +497,420 @@ private fun DragHandle(
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(
-                    width = if (isHorizontal) 4.dp else 20.dp,
-                    height = if (isHorizontal) 20.dp else 4.dp
-                )
-                .clip(CircleShape)
-                .background(pillColor)
-        )
-    }
-}
-
-@Composable
-private fun AppleToolbarIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    isSelected: Boolean = false,
-    enabled: Boolean = true,
-    iconSize: androidx.compose.ui.unit.Dp = 19.dp,
-    tint: Color? = null
-) {
-    val isDark = LocalIsDarkTheme.current
-    val reducedMotion = rememberReducedMotion()
-    val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val accent = AppleColors.systemBlue(isDark)
-    val bgColor by animateColorAsState(
-        targetValue = if (isSelected) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "toolbarIconBg"
-    )
-    val iconColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
-            isSelected -> accent
-            tint != null -> tint
-            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
-        },
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "toolbarIconTint"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .tactileScale(
-                isPressed = isPressed && enabled,
-                isSelected = isSelected,
-                pressedScale = 0.88f,
-                selectedScale = 1.04f,
-                reducedMotion = reducedMotion
-            )
-            .clip(CircleShape)
-            .background(bgColor)
-            .then(
-                if (enabled) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                } else Modifier
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = iconColor,
-            modifier = Modifier.size(iconSize)
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun WritingToolButton(
-    tool: ActiveTool,
-    isActive: Boolean,
-    currentColor: Color,
-    dockEdge: DockEdge,
-    onToolClick: () -> Unit,
-    onPositioned: (Offset) -> Unit,
-    onLongClick: (() -> Unit)? = null
-) {
-    val isDark = LocalIsDarkTheme.current
-    val reducedMotion = rememberReducedMotion()
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val icon = when (tool) {
-        ActiveTool.FOUNTAIN_PEN -> CustomIcons.FountainPen
-        ActiveTool.PENCIL -> CustomIcons.Pencil
-        ActiveTool.HIGHLIGHTER -> CustomIcons.Highlighter
-        else -> CustomIcons.FountainPen
-    }
-
-    val accent = AppleColors.systemBlue(isDark)
-    val containerBg by animateColorAsState(
-        targetValue = if (isActive) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "writingToolBg"
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (isActive) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "writingToolTint"
-    )
-    val pipScale by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = BigNotesMotion.iosBouncySpring(reducedMotion = reducedMotion),
-        label = "writingToolPipScale"
-    )
-    val liftAmount by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = BigNotesMotion.iosBouncySpring(dampingRatio = 0.65f, stiffness = 460f, reducedMotion = reducedMotion),
-        label = "writingToolLift"
-    )
-
-    val liftPx = with(LocalDensity.current) { 2.5.dp.toPx() } * liftAmount
-    val liftOffsetX = when (dockEdge) {
-        DockEdge.LEFT -> liftPx
-        DockEdge.RIGHT -> -liftPx
-        else -> 0f
-    }
-    val liftOffsetY = when (dockEdge) {
-        DockEdge.TOP -> liftPx
-        DockEdge.BOTTOM -> -liftPx
-        else -> 0f
-    }
-
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .graphicsLayer {
-                translationX = liftOffsetX
-                translationY = liftOffsetY
+        // Architectural 3-bar grip mark
+        if (isHorizontal) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                repeat(2) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(16.dp)
+                            .background(palette.inkSubtle.copy(alpha = 0.55f))
+                    )
+                }
             }
-            .tactileScale(
-                isPressed = isPressed,
-                isSelected = isActive,
-                pressedScale = 0.87f,
-                selectedScale = 1.07f,
-                reducedMotion = reducedMotion
-            )
-            .clip(CircleShape)
-            .background(containerBg)
-            .then(
-                if (isActive) {
-                    Modifier.border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
-                } else Modifier
-            )
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onToolClick,
-                onLongClick = onLongClick
-            )
-            .onGloballyPositioned { coords ->
-                val bounds = coords.boundsInRoot()
-                onPositioned(Offset(bounds.left + bounds.width / 2f, bounds.top + bounds.height / 2f))
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = tool.name,
-                modifier = Modifier.size(19.dp),
-                tint = iconTint
-            )
-
-            // Active Color Pip Dot (secondary action pop with crisp white halo)
-            if (pipScale > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .size(7.5.dp)
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 2.5.dp, y = 2.5.dp)
-                        .graphicsLayer {
-                            scaleX = pipScale
-                            scaleY = pipScale
-                        }
-                        .clip(CircleShape)
-                        .background(currentColor)
-                        .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
-                )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                repeat(2) {
+                    Box(
+                        modifier = Modifier
+                            .width(16.dp)
+                            .height(2.dp)
+                            .background(palette.inkSubtle.copy(alpha = 0.55f))
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun EraserButton(
+private fun ToolRailContent(
+    isHorizontal: Boolean,
+    isCollapsed: Boolean,
     activeTool: ActiveTool,
+    lastWritingTool: ActiveTool,
     lastEraserMode: ActiveTool,
-    dockEdge: DockEdge,
-    onModeSwitch: (ActiveTool) -> Unit,
-    onPositioned: (Offset) -> Unit = {},
-    onToggleRadial: () -> Unit = {}
+    paletteColors: List<InkColorItem>,
+    selectedColorIndex: Int,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    isTuningOpen: Boolean,
+    onToolChange: (ActiveTool) -> Unit,
+    onSelectOrToggleRadial: (ActiveTool) -> Unit,
+    onEraserModeSwitch: (ActiveTool) -> Unit,
+    onToggleRadial: () -> Unit,
+    onLongClickTool: (ActiveTool) -> Unit,
+    onToggleTuning: () -> Unit,
+    onCollapsedAnchor: (Offset) -> Unit,
+    onFountainAnchor: (Offset) -> Unit,
+    onPencilAnchor: (Offset) -> Unit,
+    onHighlighterAnchor: (Offset) -> Unit,
+    onEraserAnchor: (Offset) -> Unit,
+    onColorAnchor: (Offset) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onInsertImage: (() -> Unit)?,
+    onSetCollapsed: (Boolean) -> Unit
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val reducedMotion = rememberReducedMotion()
-    val haptic = LocalHapticFeedback.current
-    val isPrecision = activeTool == ActiveTool.PRECISION_ERASER
-    val isStrokeEraser = activeTool == ActiveTool.WHOLE_STROKE_ERASER
-    val isEraserActive = isPrecision || isStrokeEraser
-    var isPressed by remember { mutableStateOf(false) }
-
-    val accent = AppleColors.systemBlue(isDark)
-    val containerBg by animateColorAsState(
-        targetValue = if (isEraserActive) accent.copy(alpha = if (isDark) 0.24f else 0.14f) else Color.Transparent,
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "eraserBg"
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (isEraserActive) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-        animationSpec = BigNotesMotion.snappyTween(reducedMotion = reducedMotion),
-        label = "eraserTint"
-    )
-    val liftAmount by animateFloatAsState(
-        targetValue = if (isEraserActive) 1f else 0f,
-        animationSpec = BigNotesMotion.iosBouncySpring(dampingRatio = 0.65f, stiffness = 460f, reducedMotion = reducedMotion),
-        label = "eraserLift"
-    )
-    val liftPx = with(LocalDensity.current) { 2.5.dp.toPx() } * liftAmount
-    val liftOffsetX = when (dockEdge) {
-        DockEdge.LEFT -> liftPx
-        DockEdge.RIGHT -> -liftPx
-        else -> 0f
+    val activeColor = paletteColors.getOrNull(selectedColorIndex)?.color ?: Color.Black
+    val divider: @Composable () -> Unit = {
+        if (isHorizontal) {
+            AcHairlineVertical(modifier = Modifier.height(26.dp).padding(horizontal = 3.dp))
+        } else {
+            AcHairlineHorizontal(modifier = Modifier.width(34.dp).padding(vertical = 3.dp))
+        }
     }
-    val liftOffsetY = when (dockEdge) {
-        DockEdge.TOP -> liftPx
-        DockEdge.BOTTOM -> -liftPx
-        else -> 0f
+
+    if (isCollapsed) {
+        CadToolButton(
+            icon = toolIcon(lastWritingTool),
+            label = toolShortLabel(lastWritingTool),
+            isSelected = activeTool == lastWritingTool,
+            colorPip = activeColor,
+            onClick = { onSelectOrToggleRadial(lastWritingTool) },
+            onLongClick = { onLongClickTool(lastWritingTool) },
+            onPositioned = onCollapsedAnchor,
+            isHorizontalRail = isHorizontal
+        )
+        EraserCadButton(
+            activeTool = activeTool,
+            lastEraserMode = lastEraserMode,
+            isHorizontalRail = isHorizontal,
+            onModeSwitch = onEraserModeSwitch,
+            onToggleRadial = onToggleRadial,
+            onPositioned = onEraserAnchor
+        )
+        divider()
+        CadToolButton(
+            icon = Icons.AutoMirrored.Filled.Undo,
+            label = "UNDO",
+            shortcut = "⌘Z",
+            enabled = canUndo,
+            onClick = onUndo,
+            isHorizontalRail = isHorizontal
+        )
+        CadToolButton(
+            icon = Icons.AutoMirrored.Filled.Redo,
+            label = "REDO",
+            shortcut = "⇧Z",
+            enabled = canRedo,
+            onClick = onRedo,
+            isHorizontalRail = isHorizontal
+        )
+        CadToolButton(
+            icon = Icons.Default.UnfoldMore,
+            label = "MORE",
+            onClick = { onSetCollapsed(false) },
+            isHorizontalRail = isHorizontal
+        )
+    } else {
+        CadToolButton(
+            icon = CustomIcons.FountainPen,
+            label = "INK",
+            shortcut = "1",
+            isSelected = activeTool == ActiveTool.FOUNTAIN_PEN,
+            colorPip = if (activeTool == ActiveTool.FOUNTAIN_PEN) activeColor else null,
+            onClick = { onSelectOrToggleRadial(ActiveTool.FOUNTAIN_PEN) },
+            onLongClick = { onLongClickTool(ActiveTool.FOUNTAIN_PEN) },
+            onPositioned = onFountainAnchor,
+            isHorizontalRail = isHorizontal
+        )
+        CadToolButton(
+            icon = CustomIcons.Pencil,
+            label = "PENCIL",
+            shortcut = "2",
+            isSelected = activeTool == ActiveTool.PENCIL,
+            colorPip = if (activeTool == ActiveTool.PENCIL) activeColor else null,
+            onClick = { onSelectOrToggleRadial(ActiveTool.PENCIL) },
+            onLongClick = { onLongClickTool(ActiveTool.PENCIL) },
+            onPositioned = onPencilAnchor,
+            isHorizontalRail = isHorizontal
+        )
+        CadToolButton(
+            icon = CustomIcons.Highlighter,
+            label = "HL",
+            shortcut = "3",
+            isSelected = activeTool == ActiveTool.HIGHLIGHTER,
+            colorPip = if (activeTool == ActiveTool.HIGHLIGHTER) activeColor else null,
+            onClick = { onSelectOrToggleRadial(ActiveTool.HIGHLIGHTER) },
+            onLongClick = { onLongClickTool(ActiveTool.HIGHLIGHTER) },
+            onPositioned = onHighlighterAnchor,
+            isHorizontalRail = isHorizontal
+        )
+        EraserCadButton(
+            activeTool = activeTool,
+            lastEraserMode = lastEraserMode,
+            isHorizontalRail = isHorizontal,
+            onModeSwitch = onEraserModeSwitch,
+            onToggleRadial = onToggleRadial,
+            onPositioned = onEraserAnchor
+        )
+        CadToolButton(
+            icon = Icons.Default.Gesture,
+            label = "LASSO",
+            shortcut = "L",
+            isSelected = activeTool == ActiveTool.LASSO,
+            onClick = { onToolChange(ActiveTool.LASSO) },
+            isHorizontalRail = isHorizontal
+        )
+        if (onInsertImage != null) {
+            CadToolButton(
+                icon = Icons.Default.AddPhotoAlternate,
+                label = "IMG",
+                onClick = onInsertImage,
+                isHorizontalRail = isHorizontal
+            )
+        }
+        CadToolButton(
+            icon = Icons.Default.Tune,
+            label = "TUNE",
+            isSelected = isTuningOpen,
+            onClick = onToggleTuning,
+            isHorizontalRail = isHorizontal
+        )
+
+        divider()
+
+        CadToolButton(
+            icon = Icons.AutoMirrored.Filled.Undo,
+            label = "UNDO",
+            shortcut = "⌘Z",
+            enabled = canUndo,
+            onClick = onUndo,
+            isHorizontalRail = isHorizontal
+        )
+        CadToolButton(
+            icon = Icons.AutoMirrored.Filled.Redo,
+            label = "REDO",
+            shortcut = "⇧Z",
+            enabled = canRedo,
+            onClick = onRedo,
+            isHorizontalRail = isHorizontal
+        )
+
+        divider()
+
+        val palette = AcTheme.palette
+        Box(
+            modifier = Modifier
+                .width(if (isHorizontal) 46.dp else 48.dp)
+                .height(40.dp)
+                .clip(AcTokens.ShapeInner)
+                .clickable(onClick = onToggleRadial)
+                .onGloballyPositioned { coords ->
+                    val b = coords.boundsInRoot()
+                    onColorAnchor(Offset(b.left + b.width * 0.5f, b.top + b.height * 0.5f))
+                }
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clip(AcTokens.ShapeInner)
+                        .background(activeColor)
+                        .border(1.dp, palette.hairline, AcTokens.ShapeInner)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "COLOR",
+                    style = AcType.railMicroLabel.copy(fontSize = 8.5.sp),
+                    color = palette.inkMuted,
+                    maxLines = 1
+                )
+            }
+        }
+
+        CadToolButton(
+            icon = Icons.Default.UnfoldLess,
+            label = "FOLD",
+            onClick = { onSetCollapsed(true) },
+            isHorizontalRail = isHorizontal
+        )
+    }
+}
+
+private fun toolIcon(tool: ActiveTool): ImageVector = when (tool) {
+    ActiveTool.FOUNTAIN_PEN -> CustomIcons.FountainPen
+    ActiveTool.PENCIL -> CustomIcons.Pencil
+    ActiveTool.HIGHLIGHTER -> CustomIcons.Highlighter
+    else -> CustomIcons.FountainPen
+}
+
+private fun toolShortLabel(tool: ActiveTool): String = when (tool) {
+    ActiveTool.FOUNTAIN_PEN -> "INK"
+    ActiveTool.PENCIL -> "PENCIL"
+    ActiveTool.HIGHLIGHTER -> "HL"
+    else -> "INK"
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CadToolButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    isHorizontalRail: Boolean,
+    modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    enabled: Boolean = true,
+    shortcut: String? = null,
+    colorPip: Color? = null,
+    onLongClick: (() -> Unit)? = null,
+    onPositioned: ((Offset) -> Unit)? = null
+) {
+    val palette = AcTheme.palette
+    val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    val targetBg = when {
+        isSelected -> palette.surface3
+        isHovered && enabled -> palette.surface3.copy(alpha = 0.65f)
+        else -> Color.Transparent
+    }
+    val bgColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = BigNotesMotion.fastTween(reducedMotion = reducedMotion),
+        label = "cadToolBg"
+    )
+    val contentTint = when {
+        !enabled -> palette.inkSubtle.copy(alpha = 0.42f)
+        isSelected -> palette.accent
+        else -> palette.inkMuted
     }
 
     Box(
-        modifier = Modifier
-            .size(36.dp)
-            .graphicsLayer {
-                translationX = liftOffsetX
-                translationY = liftOffsetY
-            }
-            .tactileScale(
-                isPressed = isPressed,
-                isSelected = isEraserActive,
-                pressedScale = 0.87f,
-                selectedScale = 1.07f,
-                reducedMotion = reducedMotion
-            )
-            .clip(CircleShape)
-            .background(containerBg)
+        modifier = modifier
+            .width(if (isHorizontalRail) 46.dp else 48.dp)
+            .height(40.dp)
+            .tactilePress(isPressed = isPressed && enabled, reducedMotion = reducedMotion)
+            .clip(AcTokens.ShapeInner)
+            .background(bgColor)
+            .hoverable(interactionSource = interactionSource, enabled = enabled)
             .then(
-                if (isEraserActive) {
-                    Modifier.border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+                if (enabled) {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
                 } else Modifier
             )
-            .onGloballyPositioned { coords ->
-                val bounds = coords.boundsInRoot()
-                onPositioned(Offset(bounds.left + bounds.width / 2f, bounds.top + bounds.height / 2f))
+            .then(
+                if (onPositioned != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        onPositioned(Offset(b.left + b.width * 0.5f, b.top + b.height * 0.5f))
+                    }
+                } else Modifier
+            )
+    ) {
+        if (isSelected) {
+            Box(
+                modifier = if (isHorizontalRail) {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(palette.accent)
+                } else {
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(palette.accent)
+                }
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentTint,
+                    modifier = Modifier.size(16.dp)
+                )
+                if (colorPip != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 5.dp, y = 2.dp)
+                            .clip(AcTokens.ShapeInner)
+                            .background(colorPip)
+                            .border(1.dp, palette.surface1, AcTokens.ShapeInner)
+                    )
+                }
             }
-            .pointerInput(isEraserActive, isPrecision, lastEraserMode) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = AcType.railMicroLabel.copy(fontSize = 8.5.sp),
+                color = if (isSelected) palette.ink else contentTint,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        if (shortcut != null && isHovered && enabled) {
+            AcKeycap(
+                keys = shortcut,
+                visible = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(1.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EraserCadButton(
+    activeTool: ActiveTool,
+    lastEraserMode: ActiveTool,
+    isHorizontalRail: Boolean,
+    onModeSwitch: (ActiveTool) -> Unit,
+    onToggleRadial: () -> Unit,
+    onPositioned: (Offset) -> Unit
+) {
+    val palette = AcTheme.palette
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val isPrecision = activeTool == ActiveTool.PRECISION_ERASER
+    val isStroke = activeTool == ActiveTool.WHOLE_STROKE_ERASER
+    val isActive = isPrecision || isStroke
+    var isPressed by remember { mutableStateOf(false) }
+
+    val label = if (isStroke) "E·STRK" else "ERASE"
+    val icon = if (isStroke) Icons.Default.DeleteSweep else Icons.Default.AutoFixNormal
+
+    Box(
+        modifier = Modifier
+            .width(if (isHorizontalRail) 46.dp else 48.dp)
+            .height(40.dp)
+            .tactilePress(isPressed = isPressed, reducedMotion = reducedMotion)
+            .clip(AcTokens.ShapeInner)
+            .background(if (isActive) palette.surface3 else Color.Transparent)
+            .onGloballyPositioned { coords ->
+                val b = coords.boundsInRoot()
+                onPositioned(Offset(b.left + b.width * 0.5f, b.top + b.height * 0.5f))
+            }
+            .pointerInput(isActive, isPrecision, lastEraserMode) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
@@ -952,126 +919,56 @@ private fun EraserButton(
                     },
                     onTap = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (!isEraserActive) {
-                            onModeSwitch(lastEraserMode)
-                        } else if (isPrecision) {
-                            onToggleRadial()
-                        } else {
-                            onModeSwitch(ActiveTool.PRECISION_ERASER)
-                        }
+                        if (!isActive) onModeSwitch(lastEraserMode)
+                        else if (isPrecision) onToggleRadial()
+                        else onModeSwitch(ActiveTool.PRECISION_ERASER)
                     },
                     onLongPress = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val nextMode = if (isStrokeEraser) ActiveTool.PRECISION_ERASER else ActiveTool.WHOLE_STROKE_ERASER
-                        onModeSwitch(nextMode)
+                        val next = if (isStroke) ActiveTool.PRECISION_ERASER else ActiveTool.WHOLE_STROKE_ERASER
+                        onModeSwitch(next)
                     }
                 )
-            },
-        contentAlignment = Alignment.Center
+            }
     ) {
-        Icon(
-            imageVector = if (isStrokeEraser) Icons.Default.DeleteSweep else Icons.Default.AutoFixNormal,
-            contentDescription = if (isStrokeEraser) "Stroke Eraser (Long press to switch)" else "Partial Eraser (Tap for sizes, long press to switch)",
-            modifier = Modifier.size(19.dp),
-            tint = iconTint
-        )
-        if (isEraserActive) {
+        if (isActive) {
+            Box(
+                modifier = if (isHorizontalRail) {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(palette.accent)
+                } else {
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(palette.accent)
+                }
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (isStroke) "Stroke Eraser" else "Precision Eraser",
+                tint = if (isActive) palette.accent else palette.inkMuted,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = if (isStrokeEraser) "S" else "P",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
-                color = accent,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-3).dp, y = (-2).dp)
+                text = label,
+                style = AcType.railMicroLabel.copy(fontSize = 8.5.sp),
+                color = if (isActive) palette.ink else palette.inkMuted,
+                maxLines = 1,
+                softWrap = false
             )
         }
-    }
-}
-
-@Composable
-private fun UndoRedoButtons(
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    isHorizontal: Boolean
-) {
-    if (isHorizontal) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AppleToolbarIconButton(
-                icon = Icons.AutoMirrored.Filled.Undo,
-                contentDescription = "Undo",
-                onClick = onUndo,
-                enabled = canUndo,
-                iconSize = 17.dp
-            )
-            AppleToolbarIconButton(
-                icon = Icons.AutoMirrored.Filled.Redo,
-                contentDescription = "Redo",
-                onClick = onRedo,
-                enabled = canRedo,
-                iconSize = 17.dp
-            )
-        }
-    } else {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            AppleToolbarIconButton(
-                icon = Icons.AutoMirrored.Filled.Undo,
-                contentDescription = "Undo",
-                onClick = onUndo,
-                enabled = canUndo,
-                iconSize = 17.dp
-            )
-            AppleToolbarIconButton(
-                icon = Icons.AutoMirrored.Filled.Redo,
-                contentDescription = "Redo",
-                onClick = onRedo,
-                enabled = canRedo,
-                iconSize = 17.dp
-            )
-        }
-    }
-}
-
-@Composable
-private fun ZoomIndicator(
-    zoomScale: Float,
-    onResetZoom: (() -> Unit)?
-) {
-    val isDark = LocalIsDarkTheme.current
-    val reducedMotion = rememberReducedMotion()
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    Box(
-        modifier = Modifier
-            .tactileScale(
-                isPressed = isPressed && onResetZoom != null,
-                pressedScale = 0.92f,
-                reducedMotion = reducedMotion
-            )
-            .clip(CircleShape)
-            .background(AppleColors.fillTertiary(isDark))
-            .then(
-                if (onResetZoom != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onResetZoom
-                    )
-                } else Modifier
-            )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "${(zoomScale * 100f).roundToInt()}%",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum"
-            ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
-        )
     }
 }
