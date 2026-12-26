@@ -93,7 +93,6 @@ fun FloatingNoteToolbar(
     paletteColors: List<InkColorItem>,
     selectedColorIndex: Int,
     onColorSelect: (Int) -> Unit,
-    zoomScale: Float,
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,

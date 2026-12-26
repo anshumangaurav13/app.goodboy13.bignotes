@@ -465,7 +465,7 @@ fun BigNotesMainScreen(
         mutableFloatStateOf(prefs.getFloat("stroke_size", 5.0f).coerceIn(0.5f, 50f))
     }
     var eraserRadius by remember { mutableFloatStateOf(prefs.getFloat("eraser_radius", 36f)) }
-    var zoomScale by remember { mutableFloatStateOf(1.0f) }
+    var zoomPercent by remember { mutableIntStateOf(100) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
     val initialColorIndex = remember { prefs.getInt("selected_color_idx", 0).coerceIn(0, 5) }
@@ -586,7 +586,6 @@ fun BigNotesMainScreen(
     val currentAllNotes by rememberUpdatedState(allNotes)
     val currentActiveNoteId by rememberUpdatedState(activeCanvasNote?.id)
     val currentCanvasView by rememberUpdatedState(canvasView)
-    val currentZoomScale by rememberUpdatedState(zoomScale)
     val currentFolders by rememberUpdatedState(folders)
     val currentSelectedNoteId by rememberUpdatedState(selectedNoteId)
     val isScreenAlive = remember { AtomicBoolean(true) }
@@ -607,7 +606,7 @@ fun BigNotesMainScreen(
             val strokes = v?.renderer?.getCommittedStrokes() ?: noteStrokes[targetId] ?: emptyList()
             val images = v?.getImages() ?: noteImages[targetId] ?: emptyList()
             val panY = v?.renderer?.panY ?: 0f
-            val zoom = if (isActive) currentZoomScale else 1f
+            val zoom = v?.renderer?.zoomScale ?: 1f
             if (v != null) {
                 noteStrokes[targetId] = strokes
                 noteImages[targetId] = images
@@ -1298,7 +1297,8 @@ fun BigNotesMainScreen(
     // Toolbar is floating (never attached), so canvas viewport offsets only account for docked sidebar + top header
     val canvasViewOffsetX = animatedSidebarWidthPx
     val canvasViewOffsetY = maxOf(animatedTopOffsetPx, headerBottomPx)
-    val isSavingNow = isBackupInProgress || dirtyNoteIds.isNotEmpty()
+    val isActivelySaving by autoSaveCoordinator.isActivelySaving.collectAsState()
+    val isSavingNow = isBackupInProgress || isActivelySaving
 
     val toggleGridShortcut: () -> Unit = {
         val next = gridConfig.copy(enabled = !gridConfig.enabled)
@@ -1317,91 +1317,98 @@ fun BigNotesMainScreen(
         }
     }
 
-    val commandItems = remember(
-        folders, allNotes, activeTool, isSidebarVisible, isFoldersVisible,
-        gridConfig, showPageSeparators, themeConfig.isDark, canUndo, canRedo, isCanvasEnabled
-    ) {
-        val list = mutableListOf<CommandPaletteItem>()
-        list += CommandPaletteItem("act_new_note", "Actions", "New Note", "Create note in active folder", Icons.AutoMirrored.Filled.NoteAdd, "⌘N") { createNewNote() }
-        list += CommandPaletteItem("act_new_folder", "Actions", "New Folder", "Create workspace folder", Icons.Default.CreateNewFolder) { createNewFolder() }
-        if (isCanvasEnabled) {
-            if (canUndo) {
-                list += CommandPaletteItem("act_undo", "Actions", "Undo", null, Icons.AutoMirrored.Filled.Undo, "⌘Z") { canvasView?.undo() }
-            }
-            if (canRedo) {
-                list += CommandPaletteItem("act_redo", "Actions", "Redo", null, Icons.AutoMirrored.Filled.Redo, "⇧⌘Z") { canvasView?.redo() }
-            }
-            list += CommandPaletteItem("act_img", "Actions", "Insert Image", "Attach photo to canvas", Icons.Default.AddPhotoAlternate) {
-                pendingPhotoNoteId = currentActiveNoteId
-                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
-            list += CommandPaletteItem("act_zoom_reset", "Actions", "Reset Zoom (100%)", null, Icons.Default.ZoomOutMap, "⌘0") { canvasView?.resetZoom() }
-            list += CommandPaletteItem("act_export", "Actions", "Export Note (PDF / Markdown)", null, Icons.Default.IosShare, "⌘E") { openExportForCurrent() }
-        }
-        list += CommandPaletteItem("tool_ink", "Tools", "Fountain Pen", "Wet ink with capillary bleed", CustomIcons.FountainPen, "1") { activeTool = ActiveTool.FOUNTAIN_PEN; canvasView?.activeTool = ActiveTool.FOUNTAIN_PEN }
-        list += CommandPaletteItem("tool_pencil", "Tools", "Pencil", "Textured graphite", CustomIcons.Pencil, "2") { activeTool = ActiveTool.PENCIL; canvasView?.activeTool = ActiveTool.PENCIL }
-        list += CommandPaletteItem("tool_hl", "Tools", "Highlighter", "Broad chisel tint", CustomIcons.Highlighter, "3") { activeTool = ActiveTool.HIGHLIGHTER; canvasView?.activeTool = ActiveTool.HIGHLIGHTER }
-        list += CommandPaletteItem("tool_eraser", "Tools", "Precision Eraser", "Partial stroke erase", Icons.Default.AutoFixNormal, "E") { activeTool = ActiveTool.PRECISION_ERASER; canvasView?.activeTool = ActiveTool.PRECISION_ERASER }
-        list += CommandPaletteItem("tool_strk_eraser", "Tools", "Whole-Stroke Eraser", "Delete touched stroke", Icons.Default.DeleteSweep) { activeTool = ActiveTool.WHOLE_STROKE_ERASER; canvasView?.activeTool = ActiveTool.WHOLE_STROKE_ERASER }
-        list += CommandPaletteItem("tool_lasso", "Tools", "Lasso Selection", "Move, copy text, solve math", Icons.Default.Gesture, "L") { activeTool = ActiveTool.LASSO; canvasView?.activeTool = ActiveTool.LASSO }
-        list += CommandPaletteItem("view_sidebar", "View", if (isSidebarVisible) "Hide Sidebar" else "Show Sidebar", null, Icons.AutoMirrored.Filled.ViewSidebar, "⌘B") { onToggleSidebar() }
-        list += CommandPaletteItem("view_folders", "View", if (isFoldersVisible) "Hide Folders Column" else "Show Folders Column", null, Icons.Default.FolderOpen) {
-            val next = !isFoldersVisible
-            isFoldersVisible = next
-            prefs.edit().putBoolean("is_folders_visible", next).apply()
-        }
-        list += CommandPaletteItem("view_grid", "View", if (gridConfig.enabled) "Hide Dot Grid" else "Show Dot Grid", "Toggle warm dot-matrix background", Icons.Default.GridOn, "G") { toggleGridShortcut() }
-        list += CommandPaletteItem("view_sep", "View", if (showPageSeparators) "Hide Page Separators" else "Show Page Separators", null, Icons.Default.HorizontalRule) {
-            val next = !showPageSeparators
-            showPageSeparators = next
-            canvasView?.showPageSeparators = next
-            prefs.edit().putBoolean("show_page_separators", next).apply()
-        }
-        list += CommandPaletteItem(
-            "view_theme",
-            "View",
-            if (themeConfig.isDark) "Switch to Alabaster Stone (Light)" else "Switch to Warm Charcoal (Dark)",
-            "Dual-mode tonal theme",
-            if (themeConfig.isDark) Icons.Default.LightMode else Icons.Default.DarkMode
+    val commandItems = if (!showCommandPalette) {
+        emptyList()
+    } else {
+        remember(
+            folders, allNotes, activeTool, isSidebarVisible, isFoldersVisible,
+            gridConfig, showPageSeparators, themeConfig.isDark, canUndo, canRedo, isCanvasEnabled
         ) {
-            onThemeConfigChange(themeConfig.copy(isDark = !themeConfig.isDark))
-        }
-        list += CommandPaletteItem("cfg_settings", "Settings", "Open Settings", "Pen, ink, grid, gestures & backup", Icons.Default.Settings, "⌘,") {
-            activeSettingsCategory = null
-            showSettingsDialog = true
-        }
-        if (backupFolderUriString != null) {
-            list += CommandPaletteItem("cfg_timeline", "Settings", "Backup Timeline", "Inspect & restore snapshots", Icons.Default.Restore) {
-                showTimelineDialog = true
+            val list = mutableListOf<CommandPaletteItem>()
+            list += CommandPaletteItem("act_new_note", "Actions", "New Note", "Create note in active folder", Icons.AutoMirrored.Filled.NoteAdd, "⌘N") { createNewNote() }
+            list += CommandPaletteItem("act_new_folder", "Actions", "New Folder", "Create workspace folder", Icons.Default.CreateNewFolder) { createNewFolder() }
+            if (isCanvasEnabled) {
+                if (canUndo) {
+                    list += CommandPaletteItem("act_undo", "Actions", "Undo", null, Icons.AutoMirrored.Filled.Undo, "⌘Z") { canvasView?.undo() }
+                }
+                if (canRedo) {
+                    list += CommandPaletteItem("act_redo", "Actions", "Redo", null, Icons.AutoMirrored.Filled.Redo, "⇧⌘Z") { canvasView?.redo() }
+                }
+                list += CommandPaletteItem("act_img", "Actions", "Insert Image", "Attach photo to canvas", Icons.Default.AddPhotoAlternate) {
+                    pendingPhotoNoteId = currentActiveNoteId
+                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                list += CommandPaletteItem("act_zoom_reset", "Actions", "Reset Zoom (100%)", null, Icons.Default.ZoomOutMap, "⌘0") { canvasView?.resetZoom() }
+                list += CommandPaletteItem("act_export", "Actions", "Export Note (PDF / Markdown)", null, Icons.Default.IosShare, "⌘E") { openExportForCurrent() }
             }
-        }
-        allNotes.take(40).forEach { note ->
-            val fName = folders.find { it.id == note.folderId }?.name ?: "Folder"
+            list += CommandPaletteItem("tool_ink", "Tools", "Fountain Pen", "Wet ink with capillary bleed", CustomIcons.FountainPen, "1") { activeTool = ActiveTool.FOUNTAIN_PEN; canvasView?.activeTool = ActiveTool.FOUNTAIN_PEN }
+            list += CommandPaletteItem("tool_pencil", "Tools", "Pencil", "Textured graphite", CustomIcons.Pencil, "2") { activeTool = ActiveTool.PENCIL; canvasView?.activeTool = ActiveTool.PENCIL }
+            list += CommandPaletteItem("tool_hl", "Tools", "Highlighter", "Broad chisel tint", CustomIcons.Highlighter, "3") { activeTool = ActiveTool.HIGHLIGHTER; canvasView?.activeTool = ActiveTool.HIGHLIGHTER }
+            list += CommandPaletteItem("tool_eraser", "Tools", "Precision Eraser", "Partial stroke erase", Icons.Default.AutoFixNormal, "E") { activeTool = ActiveTool.PRECISION_ERASER; canvasView?.activeTool = ActiveTool.PRECISION_ERASER }
+            list += CommandPaletteItem("tool_strk_eraser", "Tools", "Whole-Stroke Eraser", "Delete touched stroke", Icons.Default.DeleteSweep) { activeTool = ActiveTool.WHOLE_STROKE_ERASER; canvasView?.activeTool = ActiveTool.WHOLE_STROKE_ERASER }
+            list += CommandPaletteItem("tool_lasso", "Tools", "Lasso Selection", "Move, copy text, solve math", Icons.Default.Gesture, "L") { activeTool = ActiveTool.LASSO; canvasView?.activeTool = ActiveTool.LASSO }
+            list += CommandPaletteItem("view_sidebar", "View", if (isSidebarVisible) "Hide Sidebar" else "Show Sidebar", null, Icons.AutoMirrored.Filled.ViewSidebar, "⌘B") { onToggleSidebar() }
+            list += CommandPaletteItem("view_folders", "View", if (isFoldersVisible) "Hide Folders Column" else "Show Folders Column", null, Icons.Default.FolderOpen) {
+                val next = !isFoldersVisible
+                isFoldersVisible = next
+                prefs.edit().putBoolean("is_folders_visible", next).apply()
+            }
+            list += CommandPaletteItem("view_grid", "View", if (gridConfig.enabled) "Hide Dot Grid" else "Show Dot Grid", "Toggle warm dot-matrix background", Icons.Default.GridOn, "G") { toggleGridShortcut() }
+            list += CommandPaletteItem("view_sep", "View", if (showPageSeparators) "Hide Page Separators" else "Show Page Separators", null, Icons.Default.HorizontalRule) {
+                val next = !showPageSeparators
+                showPageSeparators = next
+                canvasView?.showPageSeparators = next
+                prefs.edit().putBoolean("show_page_separators", next).apply()
+            }
             list += CommandPaletteItem(
-                id = "note_${note.id}",
-                group = "Notes",
-                title = note.title,
-                subtitle = fName.uppercase(),
-                icon = Icons.Default.Description,
-                keywords = "open jump note $fName"
+                "view_theme",
+                "View",
+                if (themeConfig.isDark) "Switch to Alabaster Stone (Light)" else "Switch to Warm Charcoal (Dark)",
+                "Dual-mode tonal theme",
+                if (themeConfig.isDark) Icons.Default.LightMode else Icons.Default.DarkMode
             ) {
-                if (folders.any { it.id == note.folderId }) {
-                    flushSaveNow(activeCanvasNote?.id)
-                    activeCanvasNote?.id?.let { cid ->
-                        canvasView?.let { v ->
-                            noteStrokes[cid] = v.renderer.getCommittedStrokes()
-                            noteImages[cid] = v.getImages()
-                        }
-                    }
-                    selectedFolderId = note.folderId
-                    selectedNoteId = note.id
+                onThemeConfigChange(themeConfig.copy(isDark = !themeConfig.isDark))
+            }
+            list += CommandPaletteItem("cfg_settings", "Settings", "Open Settings", "Pen, ink, grid, gestures & backup", Icons.Default.Settings, "⌘,") {
+                activeSettingsCategory = null
+                showSettingsDialog = true
+            }
+            if (backupFolderUriString != null) {
+                list += CommandPaletteItem("cfg_timeline", "Settings", "Backup Timeline", "Inspect & restore snapshots", Icons.Default.Restore) {
+                    showTimelineDialog = true
                 }
             }
+            allNotes.take(40).forEach { note ->
+                val fName = folders.find { it.id == note.folderId }?.name ?: "Folder"
+                list += CommandPaletteItem(
+                    id = "note_${note.id}",
+                    group = "Notes",
+                    title = note.title,
+                    subtitle = fName.uppercase(),
+                    icon = Icons.Default.Description,
+                    keywords = "open jump note $fName"
+                ) {
+                    if (folders.any { it.id == note.folderId }) {
+                        flushSaveNow(activeCanvasNote?.id)
+                        activeCanvasNote?.id?.let { cid ->
+                            canvasView?.let { v ->
+                                noteStrokes[cid] = v.renderer.getCommittedStrokes()
+                                noteImages[cid] = v.getImages()
+                            }
+                        }
+                        selectedFolderId = note.folderId
+                        selectedNoteId = note.id
+                    }
+                }
+            }
+            list
         }
-        list
     }
 
-    val activeNotePageCount = remember(currentNote, selectedPdfPageFormat, selectedPdfMargin, noteStrokes.size) {
+    val activeNotePageCount = remember(
+        currentNote?.id, currentNote?.strokeCount, currentNote?.maxY,
+        selectedPdfPageFormat, selectedPdfMargin, noteStrokes.size
+    ) {
         val note = currentNote ?: return@remember 1
         val inMem = noteStrokes[note.id]
         if (inMem != null && inMem.isNotEmpty()) {
@@ -1486,8 +1493,9 @@ fun BigNotesMainScreen(
                 canRedo = redo
             },
             onZoomChanged = { zoom ->
-                if (kotlin.math.abs(zoomScale - zoom) > 0.002f) {
-                    zoomScale = zoom
+                val pct = (zoom * 100f).roundToInt()
+                if (zoomPercent != pct) {
+                    zoomPercent = pct
                 }
             },
             onCanvasBound = { boundView ->
@@ -1797,7 +1805,6 @@ fun BigNotesMainScreen(
                     }
                 }
             },
-            zoomScale = zoomScale,
             canUndo = isCanvasEnabled && canUndo,
             canRedo = isCanvasEnabled && canRedo,
             onUndo = { if (isCanvasEnabled) canvasView?.undo() },
@@ -1887,7 +1894,7 @@ fun BigNotesMainScreen(
             strokeSize = strokeSize,
             eraserRadius = eraserRadius,
             gridConfig = gridConfig,
-            zoomScale = zoomScale,
+            zoomScale = zoomPercent / 100f,
             pageCount = activeNotePageCount,
             isDarkMode = themeConfig.isDark,
             isSaving = isSavingNow,

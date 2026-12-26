@@ -264,6 +264,9 @@ class SketchCanvasRenderer(
     private val selectionMvpMatrix = FloatArray(16)
 
     private var isGlInitialized = false
+    private var cachedMaxTexDim = 4096
+    private var lastInitViewWidth = 0
+    private var lastInitViewHeight = 0
 
     private val meshCache = ConcurrentHashMap<String, SoftReference<CachedStrokeMesh>>()
 
@@ -280,6 +283,8 @@ class SketchCanvasRenderer(
     private var lastPredWorldMaxX = 0f
     private var lastPredWorldMaxY = 0f
     private val predWorldToBufferMatrix = FloatArray(16)
+    private val predCornerWx = FloatArray(4)
+    private val predCornerWy = FloatArray(4)
 
     fun getOrCreateMesh(stroke: Stroke): CachedStrokeMesh {
         val cached = meshCache[stroke.id]?.get()
@@ -485,8 +490,17 @@ class SketchCanvasRenderer(
     }
 
     fun getCommittedStrokes(): List<Stroke> {
-        val all = highlighterStore.getAllStrokes() + pencilStore.getAllStrokes() + penStore.getAllStrokes()
-        return all.sortedBy { it.zIndex }
+        val h = highlighterStore.getAllStrokes()
+        val p = pencilStore.getAllStrokes()
+        val ink = penStore.getAllStrokes()
+        val total = h.size + p.size + ink.size
+        if (total == 0) return emptyList()
+        val all = ArrayList<Stroke>(total)
+        all.addAll(h)
+        all.addAll(p)
+        all.addAll(ink)
+        if (total > 1) all.sortBy { it.zIndex }
+        return all
     }
 
     fun getMaxStrokeY(): Float = maxOf(highlighterStore.getMaxStrokeY(), maxOf(pencilStore.getMaxStrokeY(), penStore.getMaxStrokeY()))
@@ -505,6 +519,9 @@ class SketchCanvasRenderer(
         pencilStore.resetGlHandles()
         penStore.resetGlHandles()
         isGlInitialized = false
+        cachedMaxTexDim = 4096
+        lastInitViewWidth = 0
+        lastInitViewHeight = 0
         isFboDirty = true
     }
 
@@ -517,6 +534,16 @@ class SketchCanvasRenderer(
             resetAllGlHandlesForContextLoss()
         }
         lastEglContext = curCtx
+
+        if (isGlInitialized &&
+            width == lastInitViewWidth &&
+            height == lastInitViewHeight &&
+            committedFbo != null &&
+            fboWidth >= width &&
+            fboHeight >= height
+        ) {
+            return
+        }
 
         if (!isGlInitialized) {
             val shader = GraphiteShader(context)
@@ -533,14 +560,13 @@ class SketchCanvasRenderer(
             imageQuadRenderer.initGl()
 
             noiseTextureId = NoiseTextureGenerator.createPaperToothTexture()
+            val maxTexSize = IntArray(1)
+            GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexSize, 0)
+            cachedMaxTexDim = if (maxTexSize[0] > 0) maxTexSize[0] else 4096
             isGlInitialized = true
         }
 
-
-        val maxTexSize = IntArray(1)
-        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexSize, 0)
-        val maxDim = if (maxTexSize[0] > 0) maxTexSize[0] else 4096
-
+        val maxDim = cachedMaxTexDim
         val rawW = (width * overscanFactor).toInt()
         val rawH = (height * overscanFactor).toInt()
         val targetFboWidth = (((rawW + 15) / 16) * 16).coerceIn(width, maxDim)
@@ -558,6 +584,8 @@ class SketchCanvasRenderer(
             fboHeight = allocH
             isFboDirty = true
         }
+        lastInitViewWidth = width
+        lastInitViewHeight = height
     }
 
     private fun computeWorldToViewMatrix(
@@ -758,6 +786,7 @@ class SketchCanvasRenderer(
         val hasPredictedSegments = param.predictedSegments != null && param.predictedSegmentCount > 0
         val hasRawDabs = param.rawDabs != null && param.rawDabCount > 0
         val hasListDabs = param.dabs.isNotEmpty()
+        var shaderAlreadyBound = false
         if (param.clearBeforeDraw) {
             activeConfirmedSegCount = 0
             hasLastPrediction = false
@@ -777,7 +806,7 @@ class SketchCanvasRenderer(
             }
         } else if (hasLastPrediction) {
             // Erase only the tiny dirty scissor rect around the previous frame's predicted tip before drawing new segments
-            restorePredictionScissorPatch(width, height, bufferInfo.width, bufferInfo.height, transform)
+            shaderAlreadyBound = restorePredictionScissorPatch(width, height, bufferInfo.width, bufferInfo.height, transform)
         }
 
         if (!hasRawSegments && !hasPredictedSegments && !hasRawDabs && !hasListDabs) return
@@ -803,9 +832,11 @@ class SketchCanvasRenderer(
             GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         }
 
-        applyInkShaderParams(inkCfg)
-        shader.invertColors = darkMode
-        shader.use(frontBufferMvpMatrix, noiseTextureId)
+        if (!shaderAlreadyBound) {
+            applyInkShaderParams(inkCfg)
+            shader.invertColors = darkMode
+            shader.use(frontBufferMvpMatrix, noiseTextureId)
+        }
 
         if (hasRawSegments) {
             val segs = param.rawSegments!!
@@ -927,7 +958,7 @@ class SketchCanvasRenderer(
         bufW: Int,
         bufH: Int,
         transform: FloatArray
-    ) {
+    ): Boolean {
         hasLastPrediction = false
         Matrix.multiplyMM(predWorldToBufferMatrix, 0, transform, 0, currentWorldToViewMatrix, 0)
 
@@ -935,12 +966,14 @@ class SketchCanvasRenderer(
         var bMinY = Float.POSITIVE_INFINITY
         var bMaxX = Float.NEGATIVE_INFINITY
         var bMaxY = Float.NEGATIVE_INFINITY
-        val wxArr = floatArrayOf(lastPredWorldMinX, lastPredWorldMaxX, lastPredWorldMaxX, lastPredWorldMinX)
-        val wyArr = floatArrayOf(lastPredWorldMinY, lastPredWorldMinY, lastPredWorldMaxY, lastPredWorldMaxY)
+        predCornerWx[0] = lastPredWorldMinX; predCornerWy[0] = lastPredWorldMinY
+        predCornerWx[1] = lastPredWorldMaxX; predCornerWy[1] = lastPredWorldMinY
+        predCornerWx[2] = lastPredWorldMaxX; predCornerWy[2] = lastPredWorldMaxY
+        predCornerWx[3] = lastPredWorldMinX; predCornerWy[3] = lastPredWorldMaxY
         val m = predWorldToBufferMatrix
         for (i in 0 until 4) {
-            val bx = m[0] * wxArr[i] + m[4] * wyArr[i] + m[12]
-            val by = m[1] * wxArr[i] + m[5] * wyArr[i] + m[13]
+            val bx = m[0] * predCornerWx[i] + m[4] * predCornerWy[i] + m[12]
+            val by = m[1] * predCornerWx[i] + m[5] * predCornerWy[i] + m[13]
             if (bx < bMinX) bMinX = bx
             if (by < bMinY) bMinY = by
             if (bx > bMaxX) bMaxX = bx
@@ -953,7 +986,7 @@ class SketchCanvasRenderer(
         val sy1 = (kotlin.math.ceil(bMaxY.toDouble()).toInt() + 4).coerceIn(0, bufH)
         val sw = sx1 - sx0
         val sh = sy1 - sy0
-        if (sw <= 0 || sh <= 0) return
+        if (sw <= 0 || sh <= 0) return false
 
         // Refresh committedFbo BEFORE enabling GL_SCISSOR_TEST so FBO clears/draws cover full viewport
         val fboReady = ensureCommittedFboReady(viewWidth, height = viewHeight, bufW = bufW, bufH = bufH, allowInteractiveWarp = false)
@@ -965,6 +998,7 @@ class SketchCanvasRenderer(
             renderSceneBackground(viewWidth.toFloat(), viewHeight.toFloat(), frontBufferMvpMatrix, currentWorldToViewMatrix)
         }
 
+        var shaderBound = false
         val shader = graphiteShader
         if (shader != null && activeConfirmedSegCount > 0) {
             val inkCfg = inkBleedConfig
@@ -1003,6 +1037,7 @@ class SketchCanvasRenderer(
                 applyInkShaderParams(inkCfg)
                 shader.invertColors = isDarkMode
                 shader.use(frontBufferMvpMatrix, noiseTextureId)
+                shaderBound = true
                 val targetBuf = getFrontBuffer(patchCount * 6)
                 val mesh = StrokeTessellator.tessellateRawSegmentsInRect(
                     patchRawSegments,
@@ -1027,6 +1062,7 @@ class SketchCanvasRenderer(
         }
 
         GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        return shaderBound
     }
 
     override fun onDrawMultiBufferedLayer(
@@ -1106,11 +1142,6 @@ class SketchCanvasRenderer(
                 }
                 penStore.renderStrokesDirect(shader, selPens, ::getOrCreateMesh)
             }
-        }
-
-        val err = GLES30.glGetError()
-        if (err != GLES30.GL_NO_ERROR) {
-            android.util.Log.e("SketchCanvasRenderer", "GL Error in onDrawMultiBufferedLayer: $err")
         }
     }
 
@@ -1598,6 +1629,9 @@ class SketchCanvasRenderer(
         frontBufferFloatBuffer = null
         meshCache.clear()
         isGlInitialized = false
+        cachedMaxTexDim = 4096
+        lastInitViewWidth = 0
+        lastInitViewHeight = 0
     }
 
 }

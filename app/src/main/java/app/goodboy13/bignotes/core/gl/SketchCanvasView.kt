@@ -305,6 +305,15 @@ class SketchCanvasView @JvmOverloads constructor(
     private val predSegmentPool = Array(4) { FloatArray(64 * app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT) }
     private var predSegmentPoolIdx = 0
     private var hasPredictedTailInStroke = false
+    private val predPointsScratch = ArrayList<StrokePoint>(16)
+    private val worldCoordScratch = FloatArray(2)
+    private var extractedTilt = 0f
+    private var extractedOrientation = 0f
+    private var lastHoverX = Float.NaN
+    private var lastHoverY = Float.NaN
+    private var lastHoverTool: ActiveTool? = null
+    private var lastHoverVisible = false
+    private var viewportChangedPending = false
 
     // Stylus Velocity Tracker for dynamic pen thinning and EMA filtering
     private var lastPointX = 0f
@@ -365,14 +374,18 @@ class SketchCanvasView @JvmOverloads constructor(
         event: MotionEvent,
         pointerIndex: Int,
         historyIndex: Int = -1
-    ): Pair<Float, Float> {
+    ) {
         val rawTilt = if (historyIndex >= 0) {
             event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIndex, historyIndex)
         } else {
             event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex)
         }
         val normTilt = (rawTilt / (Math.PI.toFloat() * 0.5f)).coerceIn(0.0f, 1.0f)
-        if (normTilt <= 0.01f) return 0f to 0f
+        if (normTilt <= 0.01f) {
+            extractedTilt = 0f
+            extractedOrientation = 0f
+            return
+        }
         val rawOrient = if (historyIndex >= 0) {
             event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex, historyIndex)
         } else {
@@ -392,7 +405,8 @@ class SketchCanvasView @JvmOverloads constructor(
             wxDir = rx
             wyDir = ry
         }
-        return normTilt to kotlin.math.atan2(wyDir, wxDir)
+        extractedTilt = normTilt
+        extractedOrientation = kotlin.math.atan2(wyDir, wxDir)
     }
 
     // Lasso & Selection State
@@ -763,9 +777,9 @@ class SketchCanvasView @JvmOverloads constructor(
     }
 
     /**
-     * Converts raw screen pixel coordinates to canvas world coordinates.
+     * Converts raw screen pixel coordinates to canvas world coordinates without heap allocation.
      */
-    fun screenToWorld(screenX: Float, screenY: Float): Pair<Float, Float> {
+    private fun screenToWorldInto(screenX: Float, screenY: Float, out: FloatArray) {
         val effectiveScreenX = if (renderer.isFlippedHorizontal) {
             val w = if (width > 0) width.toFloat() else (if (renderer.currentViewWidth > 0f) renderer.currentViewWidth else 1200f)
             w + renderer.viewOffsetX - screenX
@@ -776,14 +790,23 @@ class SketchCanvasView @JvmOverloads constructor(
         val dx = (effectiveScreenX - renderer.viewOffsetX - renderer.panX) / effScale
         val dy = (screenY - renderer.viewOffsetY - renderer.panY) / effScale
         if (renderer.rotationDegrees == 0f) {
-            return Pair(dx, dy)
+            out[0] = dx
+            out[1] = dy
+            return
         }
         val rad = Math.toRadians(-renderer.rotationDegrees.toDouble())
         val cos = kotlin.math.cos(rad).toFloat()
         val sin = kotlin.math.sin(rad).toFloat()
-        val worldX = dx * cos - dy * sin
-        val worldY = dx * sin + dy * cos
-        return Pair(worldX, worldY)
+        out[0] = dx * cos - dy * sin
+        out[1] = dx * sin + dy * cos
+    }
+
+    /**
+     * Converts raw screen pixel coordinates to canvas world coordinates.
+     */
+    fun screenToWorld(screenX: Float, screenY: Float): Pair<Float, Float> {
+        screenToWorldInto(screenX, screenY, worldCoordScratch)
+        return Pair(worldCoordScratch[0], worldCoordScratch[1])
     }
 
     /**
@@ -1044,19 +1067,21 @@ class SketchCanvasView @JvmOverloads constructor(
                 else -> eraserMode
             }
 
-            val toolLabel = when {
-                isErasing && effectiveEraserMode == EraserMode.PRECISION -> "ERASER (PRECISION)"
-                isErasing -> "ERASER (STROKE)"
-                activeTool == ActiveTool.LASSO -> "STYLUS (LASSO)"
-                activeTool == ActiveTool.HIGHLIGHTER -> "STYLUS (HIGHLIGHTER)"
-                activeTool == ActiveTool.FOUNTAIN_PEN -> "STYLUS (FOUNTAIN PEN)"
-                else -> "STYLUS (GRAPHITE)"
-            }
             if (isCalibrationActive) {
+                val toolLabel = when {
+                    isErasing && effectiveEraserMode == EraserMode.PRECISION -> "ERASER (PRECISION)"
+                    isErasing -> "ERASER (STROKE)"
+                    activeTool == ActiveTool.LASSO -> "STYLUS (LASSO)"
+                    activeTool == ActiveTool.HIGHLIGHTER -> "STYLUS (HIGHLIGHTER)"
+                    activeTool == ActiveTool.FOUNTAIN_PEN -> "STYLUS (FOUNTAIN PEN)"
+                    else -> "STYLUS (GRAPHITE)"
+                }
                 onToolDetected?.invoke(toolLabel, sPressure, sx, sy)
             }
 
-            val (wx, wy) = screenToWorld(sx, sy)
+            screenToWorldInto(sx, sy, worldCoordScratch)
+            val wx = worldCoordScratch[0]
+            val wy = worldCoordScratch[1]
 
             // LASSO TOOL (STYLUS) — latch mode in touchState so mid-stroke tool/barrel flips cannot abandon active gestures
             val inLassoGesture = touchState is CanvasTouchState.LassoTracing || touchState is CanvasTouchState.SelectionDragging
@@ -1171,16 +1196,16 @@ class SketchCanvasView @JvmOverloads constructor(
                 return true
             }
 
-            // Request immediate unbuffered hardware dispatch for zero-latency raw digitizer input
-            try {
-                requestUnbufferedDispatch(event)
-            } catch (e: Exception) {}
-
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Request unbuffered hardware dispatch once at gesture start (avoids per-move binder overhead)
+                    try {
+                        requestUnbufferedDispatch(event)
+                    } catch (_: Exception) {}
                     parent?.requestDisallowInterceptTouchEvent(true)
                     if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionIndex == stylusPointerIndex) {
                         cancelHoldToEraseTimer()
+                        lastHoverVisible = false
                         onHoverReticleChanged?.invoke(0f, 0f, 0f, activeTool, false, false)
                         if (isErasing) {
                             startEraserSession(sx, sy, wx, wy, effectiveEraserMode)
@@ -1193,8 +1218,8 @@ class SketchCanvasView @JvmOverloads constructor(
                                 scheduleHoldToEraseTimer(wx, wy, sx, sy)
                             }
                             val timeNanos = getEventTimeNanos(event)
-                            val (tilt, orient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
-                            startStylusStroke(wx, wy, sx, sy, effPressure, event.eventTime, timeNanos, tilt, orient)
+                            extractStylusTiltAndOrientation(event, stylusPointerIndex)
+                            startStylusStroke(wx, wy, sx, sy, effPressure, event.eventTime, timeNanos, extractedTilt, extractedOrientation)
                         }
                     }
                     return true
@@ -1248,7 +1273,9 @@ class SketchCanvasView @JvmOverloads constructor(
                                 val lastPoint = activeStrokePoints.lastOrNull()
                                 val commitPressure = lastPoint?.pressure ?: effPressure
                                 val curTimeNanos = getEventTimeNanos(event)
-                                val (curTilt, curOrient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
+                                extractStylusTiltAndOrientation(event, stylusPointerIndex)
+                                val curTilt = extractedTilt
+                                val curOrient = extractedOrientation
                                 val endSpeed = lastPoint?.speed ?: 0f
                                 val stride = app.goodboy13.bignotes.core.geometry.LiveSegmentGenerator.FLOATS_PER_SEGMENT
                                 if (strokeStabilizationEnabled) {
@@ -1496,8 +1523,8 @@ class SketchCanvasView @JvmOverloads constructor(
                             panBy(dx, dy)
                             lastTouchX = curX
                             lastTouchY = curY
+                            viewportChangedPending = true
                             requestInteractiveRedraw()
-                            onViewportChanged?.invoke(renderer.zoomScale, renderer.panX, renderer.panY, renderer.rotationDegrees)
                         } else if (event.pointerCount >= 2) {
                             val p0x = event.getX(0)
                             val p0y = event.getY(0)
@@ -1541,8 +1568,8 @@ class SketchCanvasView @JvmOverloads constructor(
                             lastMidY = curMidY
                             lastTouchX = curMidX
                             lastTouchY = curMidY
+                            viewportChangedPending = true
                             requestInteractiveRedraw()
-                            onViewportChanged?.invoke(renderer.zoomScale, renderer.panX, renderer.panY, renderer.rotationDegrees)
                         }
                     }
                 }
@@ -1689,15 +1716,32 @@ class SketchCanvasView @JvmOverloads constructor(
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_ENTER -> {
+                    val hx = event.x
+                    val hy = event.y
+                    if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE &&
+                        lastHoverVisible &&
+                        lastHoverTool == currentTool &&
+                        kotlin.math.abs(hx - lastHoverX) < 0.25f &&
+                        kotlin.math.abs(hy - lastHoverY) < 0.25f
+                    ) {
+                        return true
+                    }
+                    lastHoverX = hx
+                    lastHoverY = hy
+                    lastHoverTool = currentTool
+                    lastHoverVisible = true
                     if (isEraser && isPrecision) {
-                        onEraserReticleChanged?.invoke(event.x, event.y, eraserRadius, effMode, true)
+                        onEraserReticleChanged?.invoke(hx, hy, eraserRadius, effMode, true)
                     } else {
                         onEraserReticleChanged?.invoke(0f, 0f, 0f, effMode, false)
                     }
-                    onHoverReticleChanged?.invoke(event.x, event.y, eraserRadius, currentTool, isPrecision, true)
+                    onHoverReticleChanged?.invoke(hx, hy, eraserRadius, currentTool, isPrecision, true)
                     return true
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
+                    lastHoverVisible = false
+                    lastHoverX = Float.NaN
+                    lastHoverY = Float.NaN
                     if (isEraser) {
                         onEraserReticleChanged?.invoke(0f, 0f, 0f, effMode, false)
                     }
@@ -1787,8 +1831,8 @@ class SketchCanvasView @JvmOverloads constructor(
 
         if (activeStrokePoints.isEmpty()) {
             val timeNanos = getEventTimeNanos(event)
-            val (tilt, orient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
-            startStylusStroke(wx, wy, curSx, curSy, effPressure, event.eventTime, timeNanos, tilt, orient)
+            extractStylusTiltAndOrientation(event, stylusPointerIndex)
+            startStylusStroke(wx, wy, curSx, curSy, effPressure, event.eventTime, timeNanos, extractedTilt, extractedOrientation)
             return
         }
 
@@ -1844,10 +1888,14 @@ class SketchCanvasView @JvmOverloads constructor(
             val hsy = event.getHistoricalY(stylusPointerIndex, h)
             val hTime = event.getHistoricalEventTime(h)
             val hTimeNanos = getEventTimeNanos(event, h)
-            val (hwx, hwy) = screenToWorld(hsx, hsy)
+            screenToWorldInto(hsx, hsy, worldCoordScratch)
+            val hwx = worldCoordScratch[0]
+            val hwy = worldCoordScratch[1]
             val hRawPressure = event.getHistoricalPressure(stylusPointerIndex, h).coerceIn(0.0f, 1.0f)
             val hBakedPressure = bezierConfig.solveY(hRawPressure)
-            val (hTilt, hOrient) = extractStylusTiltAndOrientation(event, stylusPointerIndex, h)
+            extractStylusTiltAndOrientation(event, stylusPointerIndex, h)
+            val hTilt = extractedTilt
+            val hOrient = extractedOrientation
 
             val dtNanos = if (lastPointTimeNanos > 0L && hTimeNanos > lastPointTimeNanos) {
                 hTimeNanos - lastPointTimeNanos
@@ -1885,7 +1933,9 @@ class SketchCanvasView @JvmOverloads constructor(
 
         // Current event point
         val curTimeNanos = getEventTimeNanos(event)
-        val (curTilt, curOrient) = extractStylusTiltAndOrientation(event, stylusPointerIndex)
+        extractStylusTiltAndOrientation(event, stylusPointerIndex)
+        val curTilt = extractedTilt
+        val curOrient = extractedOrientation
         val dtNanos = if (lastPointTimeNanos > 0L && curTimeNanos > lastPointTimeNanos) {
             curTimeNanos - lastPointTimeNanos
         } else {
@@ -1933,10 +1983,13 @@ class SketchCanvasView @JvmOverloads constructor(
                         predIdx = 0
                     }
                     if (predIdx >= 0) {
-                        val predPoints = ArrayList<StrokePoint>(predEvent.historySize + 1)
+                        val predPoints = predPointsScratch
+                        predPoints.clear()
                         val histCount = predEvent.historySize
                         for (h in 0 until histCount) {
-                            val (pwx, pwy) = screenToWorld(predEvent.getHistoricalX(predIdx, h), predEvent.getHistoricalY(predIdx, h))
+                            screenToWorldInto(predEvent.getHistoricalX(predIdx, h), predEvent.getHistoricalY(predIdx, h), worldCoordScratch)
+                            val pwx = worldCoordScratch[0]
+                            val pwy = worldCoordScratch[1]
                             val predHistMs = predEvent.getHistoricalEventTime(h)
                             val predHistNanos = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                 predEvent.getHistoricalEventTimeNanos(h)
@@ -1956,7 +2009,9 @@ class SketchCanvasView @JvmOverloads constructor(
                                 )
                             )
                         }
-                        val (pwx, pwy) = screenToWorld(predEvent.getX(predIdx), predEvent.getY(predIdx))
+                        screenToWorldInto(predEvent.getX(predIdx), predEvent.getY(predIdx), worldCoordScratch)
+                        val pwx = worldCoordScratch[0]
+                        val pwy = worldCoordScratch[1]
                         predPoints.add(
                             StrokePoint(
                                 x = pwx,
@@ -2559,6 +2614,10 @@ class SketchCanvasView @JvmOverloads constructor(
     private var pendingRedrawFrames = 0
     private val vsyncRedrawCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
+            if (viewportChangedPending) {
+                viewportChangedPending = false
+                onViewportChanged?.invoke(renderer.zoomScale, renderer.panX, renderer.panY, renderer.rotationDegrees)
+            }
             frontBufferedRenderer?.renderMultiBufferedLayer(emptyList())
             pendingRedrawFrames--
             if (pendingRedrawFrames > 0) {

@@ -278,9 +278,9 @@ fun AcKeycap(
 fun Modifier.acSavePulse(isSaving: Boolean): Modifier {
     if (!isSaving) return this
     val reducedMotion = rememberReducedMotion()
-    if (reducedMotion) return this.alpha(0.72f)
+    if (reducedMotion) return this.graphicsLayer { alpha = 0.72f }
     val transition = rememberInfiniteTransition(label = "acSavePulse")
-    val pulse by transition.animateFloat(
+    val pulseState = transition.animateFloat(
         initialValue = 1.0f,
         targetValue = 0.62f,
         animationSpec = infiniteRepeatable(
@@ -289,7 +289,8 @@ fun Modifier.acSavePulse(isSaving: Boolean): Modifier {
         ),
         label = "acSavePulseAlpha"
     )
-    return this.alpha(pulse)
+    // Read animated state in graphicsLayer so pulses execute on RenderThread without recomposition
+    return this.graphicsLayer { alpha = pulseState.value }
 }
 
 enum class AcButtonVariant {

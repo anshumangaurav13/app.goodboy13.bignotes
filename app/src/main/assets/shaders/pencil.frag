@@ -132,10 +132,15 @@ void main() {
         float coreShiftDist = nominalDist * u_CoreShiftRatio;
         float effectiveNominalDist = clamp(nominalDist + coreShiftDist, 0.01, 0.98);
 
-        // 1. Multi-scale Fiber Feathering (coarse paper tooth + fine directional cellulose fibers)
-        vec2 inkTexA = texture(u_ToothTexture, v_toothCoord).rg;
-        float fineFiber = texture(u_ToothTexture, v_toothCoordRot * 1.45).g;
-        float paperGrain = mix(inkTexA.r, mix(inkTexA.g, fineFiber, 0.55), 0.55);
+        // 1. Multi-scale Fiber Feathering (skip 2 mipmapped texture samples when disabled, e.g. CRISP_AA)
+        vec2 inkTexA = vec2(0.5);
+        float fineFiber = 0.5;
+        float paperGrain = 0.5;
+        if (u_FiberFeathering > 0.001 || u_PaperGrainMix > 0.001) {
+            inkTexA = texture(u_ToothTexture, v_toothCoord).rg;
+            fineFiber = texture(u_ToothTexture, v_toothCoordRot * 1.45).g;
+            paperGrain = mix(inkTexA.r, mix(inkTexA.g, fineFiber, 0.55), 0.55);
+        }
 
         float fiberPerturb = (paperGrain - 0.5) * u_FiberFeathering * effectiveNominalDist;
         float perturbedDist = dist + fiberPerturb;
@@ -192,7 +197,7 @@ void main() {
                         if (u_InvertColors != 0) {
                             undertone = vec3(1.0) - undertone;
                         }
-                        outRgb = mix(displayBase, undertone, u_ChromaHalo * pow(u, 1.5));
+                        outRgb = mix(displayBase, undertone, u_ChromaHalo * (u * sqrt(max(u, 0.0))));
                     }
 
                     finalAlpha = coreAlpha * bleedFalloff * smoothAa;

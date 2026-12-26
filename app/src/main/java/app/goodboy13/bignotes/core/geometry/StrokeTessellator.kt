@@ -345,33 +345,6 @@ object StrokeTessellator {
         return QuadColor(r, g, b, baseAlpha)
     }
 
-    private fun computeRadiiAlphaTone(
-        pressure: Float,
-        baseWidth: Float,
-        graphiteToneId: Float,
-        isInk: Boolean,
-        isHighlighter: Boolean,
-        quadMarginRatio: Float
-    ): Triple<Float, Float, Float> {
-        return when {
-            isHighlighter -> {
-                val nominalR = (baseWidth * 2.5f * (0.88f + 0.12f * pressure)).coerceAtLeast(6.0f)
-                Triple(nominalR, nominalR, 5.5f)
-            }
-            isInk -> {
-                val nominalR = getInkRadius(pressure, baseWidth)
-                val extraMargin = maxOf(nominalR * quadMarginRatio, 0.75f)
-                val quadR = nominalR + extraMargin
-                Triple(quadR, nominalR, 3.5f)
-            }
-            else -> {
-                val p = pressure.coerceIn(0.0f, 1.0f)
-                val nominalR = (baseWidth * (0.32f + 0.68f * p) * 0.5f).coerceAtLeast(0.8f)
-                Triple(nominalR, nominalR, graphiteToneId)
-            }
-        }
-    }
-
     private fun computePointAlpha(
         pressure: Float,
         speed: Float,
@@ -407,20 +380,57 @@ object StrokeTessellator {
         isHighlighter: Boolean,
         quadMarginRatio: Float
     ): Int {
-        val (R0, rNom0, tone0) = computeRadiiAlphaTone(p0.pressure, baseWidth, graphiteToneId, isInk, isHighlighter, quadMarginRatio)
-        val (R1, rNom1, _) = computeRadiiAlphaTone(p1.pressure, baseWidth, graphiteToneId, isInk, isHighlighter, quadMarginRatio)
+        val R0: Float
+        val rNom0: Float
+        val tone0: Float
+        val R1: Float
+        val rNom1: Float
+        when {
+            isHighlighter -> {
+                rNom0 = (baseWidth * 2.5f * (0.88f + 0.12f * p0.pressure)).coerceAtLeast(6.0f)
+                R0 = rNom0
+                tone0 = 5.5f
+                rNom1 = (baseWidth * 2.5f * (0.88f + 0.12f * p1.pressure)).coerceAtLeast(6.0f)
+                R1 = rNom1
+            }
+            isInk -> {
+                rNom0 = getInkRadius(p0.pressure, baseWidth)
+                R0 = rNom0 + maxOf(rNom0 * quadMarginRatio, 0.75f)
+                tone0 = 3.5f
+                rNom1 = getInkRadius(p1.pressure, baseWidth)
+                R1 = rNom1 + maxOf(rNom1 * quadMarginRatio, 0.75f)
+            }
+            else -> {
+                val p0c = p0.pressure.coerceIn(0.0f, 1.0f)
+                rNom0 = (baseWidth * (0.32f + 0.68f * p0c) * 0.5f).coerceAtLeast(0.8f)
+                R0 = rNom0
+                tone0 = graphiteToneId
+                val p1c = p1.pressure.coerceIn(0.0f, 1.0f)
+                rNom1 = (baseWidth * (0.32f + 0.68f * p1c) * 0.5f).coerceAtLeast(0.8f)
+                R1 = rNom1
+            }
+        }
         val avgAlpha = 0.5f * (
             computePointAlpha(p0.pressure, p0.speed, baseAlpha, isInk, isHighlighter) +
                 computePointAlpha(p1.pressure, p1.speed, baseAlpha, isInk, isHighlighter)
             )
         val maxTilt = maxOf(p0.tilt, p1.tilt).coerceIn(0f, 1f)
-        val avgOrient = if (p0.tilt > 0.005f || p1.tilt > 0.005f) {
+        val orientX: Float
+        val orientY: Float
+        if (p0.tilt > 0.005f || p1.tilt > 0.005f) {
             val vx = p0.tilt * cos(p0.orientation) + p1.tilt * cos(p1.orientation)
             val vy = p0.tilt * sin(p0.orientation) + p1.tilt * sin(p1.orientation)
             val m = hypot(vx.toDouble(), vy.toDouble()).toFloat()
-            if (m > 1e-5f) Pair(vx / m, vy / m) else Pair(1f, 0f)
+            if (m > 1e-5f) {
+                orientX = vx / m
+                orientY = vy / m
+            } else {
+                orientX = 1f
+                orientY = 0f
+            }
         } else {
-            Pair(1f, 0f)
+            orientX = 1f
+            orientY = 0f
         }
         val anisoPad = if (isHighlighter || isInk) 1.0f else (1.0f + 1.25f * maxTilt)
         val quadPad = maxOf(R0, R1) * anisoPad + 0.5f
@@ -449,14 +459,15 @@ object StrokeTessellator {
         val c3x = p0.x - ux * quadPad + nx * quadPad
         val c3y = p0.y - uy * quadPad + ny * quadPad
 
+        val effTilt = if (isHighlighter) 0f else maxTilt
         var off = startOffset
-        off = putVertexArray(arr, off, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
-        off = putVertexArray(arr, off, c1x, c1y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
-        off = putVertexArray(arr, off, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
+        off = putVertexArray(arr, off, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
+        off = putVertexArray(arr, off, c1x, c1y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
+        off = putVertexArray(arr, off, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
 
-        off = putVertexArray(arr, off, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
-        off = putVertexArray(arr, off, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
-        off = putVertexArray(arr, off, c3x, c3y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, if (isHighlighter) 0f else maxTilt)
+        off = putVertexArray(arr, off, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
+        off = putVertexArray(arr, off, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
+        off = putVertexArray(arr, off, c3x, c3y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, effTilt)
         return off
     }
 
@@ -473,20 +484,57 @@ object StrokeTessellator {
         isHighlighter: Boolean,
         quadMarginRatio: Float
     ) {
-        val (R0, rNom0, tone0) = computeRadiiAlphaTone(p0.pressure, baseWidth, graphiteToneId, isInk, isHighlighter, quadMarginRatio)
-        val (R1, rNom1, _) = computeRadiiAlphaTone(p1.pressure, baseWidth, graphiteToneId, isInk, isHighlighter, quadMarginRatio)
+        val R0: Float
+        val rNom0: Float
+        val tone0: Float
+        val R1: Float
+        val rNom1: Float
+        when {
+            isHighlighter -> {
+                rNom0 = (baseWidth * 2.5f * (0.88f + 0.12f * p0.pressure)).coerceAtLeast(6.0f)
+                R0 = rNom0
+                tone0 = 5.5f
+                rNom1 = (baseWidth * 2.5f * (0.88f + 0.12f * p1.pressure)).coerceAtLeast(6.0f)
+                R1 = rNom1
+            }
+            isInk -> {
+                rNom0 = getInkRadius(p0.pressure, baseWidth)
+                R0 = rNom0 + maxOf(rNom0 * quadMarginRatio, 0.75f)
+                tone0 = 3.5f
+                rNom1 = getInkRadius(p1.pressure, baseWidth)
+                R1 = rNom1 + maxOf(rNom1 * quadMarginRatio, 0.75f)
+            }
+            else -> {
+                val p0c = p0.pressure.coerceIn(0.0f, 1.0f)
+                rNom0 = (baseWidth * (0.32f + 0.68f * p0c) * 0.5f).coerceAtLeast(0.8f)
+                R0 = rNom0
+                tone0 = graphiteToneId
+                val p1c = p1.pressure.coerceIn(0.0f, 1.0f)
+                rNom1 = (baseWidth * (0.32f + 0.68f * p1c) * 0.5f).coerceAtLeast(0.8f)
+                R1 = rNom1
+            }
+        }
         val avgAlpha = 0.5f * (
             computePointAlpha(p0.pressure, p0.speed, baseAlpha, isInk, isHighlighter) +
                 computePointAlpha(p1.pressure, p1.speed, baseAlpha, isInk, isHighlighter)
             )
         val maxTilt = if (isHighlighter) 0f else maxOf(p0.tilt, p1.tilt).coerceIn(0f, 1f)
-        val avgOrient = if (!isHighlighter && (p0.tilt > 0.005f || p1.tilt > 0.005f)) {
+        val orientX: Float
+        val orientY: Float
+        if (!isHighlighter && (p0.tilt > 0.005f || p1.tilt > 0.005f)) {
             val vx = p0.tilt * cos(p0.orientation) + p1.tilt * cos(p1.orientation)
             val vy = p0.tilt * sin(p0.orientation) + p1.tilt * sin(p1.orientation)
             val m = hypot(vx.toDouble(), vy.toDouble()).toFloat()
-            if (m > 1e-5f) Pair(vx / m, vy / m) else Pair(1f, 0f)
+            if (m > 1e-5f) {
+                orientX = vx / m
+                orientY = vy / m
+            } else {
+                orientX = 1f
+                orientY = 0f
+            }
         } else {
-            Pair(1f, 0f)
+            orientX = 1f
+            orientY = 0f
         }
         val anisoPad = if (isHighlighter || isInk) 1.0f else (1.0f + 1.25f * maxTilt)
         val quadPad = maxOf(R0, R1) * anisoPad + 0.5f
@@ -515,13 +563,13 @@ object StrokeTessellator {
         val c3x = p0.x - ux * quadPad + nx * quadPad
         val c3y = p0.y - uy * quadPad + ny * quadPad
 
-        putVertexBuffer(buf, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
-        putVertexBuffer(buf, c1x, c1y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
-        putVertexBuffer(buf, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
+        putVertexBuffer(buf, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
+        putVertexBuffer(buf, c1x, c1y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
+        putVertexBuffer(buf, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
 
-        putVertexBuffer(buf, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
-        putVertexBuffer(buf, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
-        putVertexBuffer(buf, c3x, c3y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, avgOrient.first, avgOrient.second, maxTilt)
+        putVertexBuffer(buf, c0x, c0y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
+        putVertexBuffer(buf, c2x, c2y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
+        putVertexBuffer(buf, c3x, c3y, p0.x, p0.y, p1.x, p1.y, R0, R1, rNom0, rNom1, r, g, b, avgAlpha, tone0, m0x, m0y, m1x, m1y, orientX, orientY, maxTilt)
     }
 
     /**

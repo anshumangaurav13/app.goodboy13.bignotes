@@ -36,6 +36,7 @@ import app.goodboy13.bignotes.core.math.model.MathOverlayState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -433,346 +434,6 @@ fun BigNotesCanvasView(
     }
 }
 
-/**
- * Draws the high-precision live stylus hover cursor, designed with the exact contact tip
- * aligned at (0, 0) and the tool body angled up-and-to-the-right at 45 degrees, matching
- * natural hand-held digitizer pens and desktop cursors.
- */
-private fun DrawScope.drawHoverToolCursor(
-    tool: ActiveTool,
-    isPrecisionEraser: Boolean
-) {
-    // 1. Soft drop shadow beneath the cursor
-    val shadowOffset = 1.5.dp.toPx()
-    withTransform({
-        translate(shadowOffset, shadowOffset)
-    }) {
-        val shadowAlpha = 0.20f
-        when {
-            isPrecisionEraser || tool == ActiveTool.PRECISION_ERASER || tool == ActiveTool.WHOLE_STROKE_ERASER -> {
-                val p = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(-3.5.dp.toPx(), -4.5.dp.toPx())
-                    lineTo(-4.dp.toPx(), -23.dp.toPx())
-                    lineTo(4.dp.toPx(), -23.dp.toPx())
-                    lineTo(3.5.dp.toPx(), -4.5.dp.toPx())
-                    close()
-                }
-                drawPath(p, Color.Black.copy(alpha = shadowAlpha))
-            }
-            tool == ActiveTool.PENCIL -> {
-                val p = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(-1.2.dp.toPx(), -4.5.dp.toPx())
-                    lineTo(-3.2.dp.toPx(), -10.dp.toPx())
-                    lineTo(-3.2.dp.toPx(), -22.dp.toPx())
-                    lineTo(-3.0.dp.toPx(), -25.dp.toPx())
-                    lineTo(3.0.dp.toPx(), -25.dp.toPx())
-                    lineTo(3.2.dp.toPx(), -22.dp.toPx())
-                    lineTo(3.2.dp.toPx(), -10.dp.toPx())
-                    lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
-                    close()
-                }
-                drawPath(p, Color.Black.copy(alpha = shadowAlpha))
-            }
-            tool == ActiveTool.HIGHLIGHTER -> {
-                val p = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(-4.dp.toPx(), -2.2.dp.toPx())
-                    lineTo(-3.5.dp.toPx(), -8.dp.toPx())
-                    lineTo(-4.5.dp.toPx(), -10.dp.toPx())
-                    lineTo(-4.5.dp.toPx(), -25.dp.toPx())
-                    lineTo(4.5.dp.toPx(), -25.dp.toPx())
-                    lineTo(4.5.dp.toPx(), -10.dp.toPx())
-                    lineTo(2.5.dp.toPx(), -8.dp.toPx())
-                    close()
-                }
-                drawPath(p, Color.Black.copy(alpha = shadowAlpha))
-            }
-            tool == ActiveTool.LASSO -> {
-                drawCircle(Color.Black.copy(alpha = shadowAlpha), radius = 3.dp.toPx(), center = Offset.Zero)
-            }
-            else -> {
-                val p = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(-2.2.dp.toPx(), -5.5.dp.toPx())
-                    cubicTo(-4.8.dp.toPx(), -9.dp.toPx(), -4.2.dp.toPx(), -13.5.dp.toPx(), -2.6.dp.toPx(), -16.dp.toPx())
-                    lineTo(-2.6.dp.toPx(), -25.dp.toPx())
-                    lineTo(2.6.dp.toPx(), -25.dp.toPx())
-                    lineTo(2.6.dp.toPx(), -16.dp.toPx())
-                    cubicTo(4.2.dp.toPx(), -13.5.dp.toPx(), 4.8.dp.toPx(), -9.dp.toPx(), 2.2.dp.toPx(), -5.5.dp.toPx())
-                    close()
-                }
-                drawPath(p, Color.Black.copy(alpha = shadowAlpha))
-            }
-        }
-    }
-
-    // 2. High-contrast silhouette and tool-specific detailed rendering
-    when {
-        isPrecisionEraser || tool == ActiveTool.PRECISION_ERASER || tool == ActiveTool.WHOLE_STROKE_ERASER -> {
-            val eraserOutline = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-3.5.dp.toPx(), -4.5.dp.toPx())
-                lineTo(-4.dp.toPx(), -23.dp.toPx())
-                lineTo(4.dp.toPx(), -23.dp.toPx())
-                lineTo(3.5.dp.toPx(), -4.5.dp.toPx())
-                close()
-            }
-            // High-contrast dual outline
-            drawPath(eraserOutline, color = Color.Black.copy(alpha = 0.85f), style = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
-            drawPath(eraserOutline, color = Color.White.copy(alpha = 0.95f), style = DrawStroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round))
-
-            // White vinyl eraser tip
-            val eraserTip = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-3.5.dp.toPx(), -4.5.dp.toPx())
-                lineTo(-3.8.dp.toPx(), -9.dp.toPx())
-                lineTo(3.8.dp.toPx(), -9.dp.toPx())
-                lineTo(3.5.dp.toPx(), -4.5.dp.toPx())
-                close()
-            }
-            drawPath(eraserTip, color = Color(0xFFF8FAFC))
-
-            // Protective sleeve
-            val sleevePath = Path().apply {
-                moveTo(-3.8.dp.toPx(), -9.dp.toPx())
-                lineTo(-4.dp.toPx(), -23.dp.toPx())
-                lineTo(4.dp.toPx(), -23.dp.toPx())
-                lineTo(3.8.dp.toPx(), -9.dp.toPx())
-                close()
-            }
-            drawPath(sleevePath, color = Color(0xFF0A66C2))
-            // Accent stripe on sleeve
-            drawLine(
-                color = Color.White,
-                start = Offset(-3.9.dp.toPx(), -13.dp.toPx()),
-                end = Offset(3.9.dp.toPx(), -13.dp.toPx()),
-                strokeWidth = 1.5.dp.toPx()
-            )
-        }
-
-        tool == ActiveTool.PENCIL -> {
-            val pencilOutline = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-1.2.dp.toPx(), -4.5.dp.toPx())
-                lineTo(-3.2.dp.toPx(), -10.dp.toPx())
-                lineTo(-3.2.dp.toPx(), -22.dp.toPx())
-                lineTo(-3.0.dp.toPx(), -25.dp.toPx())
-                lineTo(3.0.dp.toPx(), -25.dp.toPx())
-                lineTo(3.2.dp.toPx(), -22.dp.toPx())
-                lineTo(3.2.dp.toPx(), -10.dp.toPx())
-                lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
-                close()
-            }
-            drawPath(pencilOutline, color = Color.Black.copy(alpha = 0.85f), style = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
-            drawPath(pencilOutline, color = Color.White.copy(alpha = 0.95f), style = DrawStroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round))
-
-            // Graphite lead tip
-            val leadPath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-1.2.dp.toPx(), -4.5.dp.toPx())
-                lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
-                close()
-            }
-            drawPath(leadPath, color = Color(0xFF263238))
-
-            // Sharpened cedar wood cone
-            val woodPath = Path().apply {
-                moveTo(-1.2.dp.toPx(), -4.5.dp.toPx())
-                lineTo(-3.2.dp.toPx(), -10.dp.toPx())
-                lineTo(3.2.dp.toPx(), -10.dp.toPx())
-                lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
-                close()
-            }
-            drawPath(woodPath, color = Color(0xFFF0D6A7))
-
-            // Hexagonal yellow pencil body
-            val bodyPath = Path().apply {
-                moveTo(-3.2.dp.toPx(), -10.dp.toPx())
-                lineTo(-3.2.dp.toPx(), -20.dp.toPx())
-                lineTo(3.2.dp.toPx(), -20.dp.toPx())
-                lineTo(3.2.dp.toPx(), -10.dp.toPx())
-                close()
-            }
-            drawPath(bodyPath, color = Color(0xFFFFB300))
-            drawLine(
-                color = Color(0xFFFFE082),
-                start = Offset(0f, -10.dp.toPx()),
-                end = Offset(0f, -20.dp.toPx()),
-                strokeWidth = 2.dp.toPx()
-            )
-
-            // Metal ferrule
-            val ferrulePath = Path().apply {
-                moveTo(-3.2.dp.toPx(), -20.dp.toPx())
-                lineTo(-3.2.dp.toPx(), -22.5.dp.toPx())
-                lineTo(3.2.dp.toPx(), -22.5.dp.toPx())
-                lineTo(3.2.dp.toPx(), -20.dp.toPx())
-                close()
-            }
-            drawPath(ferrulePath, color = Color(0xFFCFD8DC))
-
-            // Pink eraser dome
-            val eraserDome = Path().apply {
-                moveTo(-3.0.dp.toPx(), -22.5.dp.toPx())
-                lineTo(-2.8.dp.toPx(), -25.dp.toPx())
-                lineTo(2.8.dp.toPx(), -25.dp.toPx())
-                lineTo(3.0.dp.toPx(), -22.5.dp.toPx())
-                close()
-            }
-            drawPath(eraserDome, color = Color(0xFFF48FB1))
-        }
-
-        tool == ActiveTool.HIGHLIGHTER -> {
-            val chiselOutline = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-4.dp.toPx(), -2.2.dp.toPx())
-                lineTo(-3.5.dp.toPx(), -8.dp.toPx())
-                lineTo(-4.5.dp.toPx(), -10.dp.toPx())
-                lineTo(-4.5.dp.toPx(), -25.dp.toPx())
-                lineTo(4.5.dp.toPx(), -25.dp.toPx())
-                lineTo(4.5.dp.toPx(), -10.dp.toPx())
-                lineTo(2.5.dp.toPx(), -8.dp.toPx())
-                close()
-            }
-            drawPath(chiselOutline, color = Color.Black.copy(alpha = 0.85f), style = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
-            drawPath(chiselOutline, color = Color.White.copy(alpha = 0.95f), style = DrawStroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round))
-
-            // Chisel felt nib
-            val chiselNib = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-4.dp.toPx(), -2.2.dp.toPx())
-                lineTo(-3.5.dp.toPx(), -8.dp.toPx())
-                lineTo(2.5.dp.toPx(), -8.dp.toPx())
-                close()
-            }
-            drawPath(chiselNib, color = Color(0xFFEEFF41))
-
-            // Collar
-            val collarPath = Path().apply {
-                moveTo(-3.5.dp.toPx(), -8.dp.toPx())
-                lineTo(-4.5.dp.toPx(), -11.dp.toPx())
-                lineTo(4.5.dp.toPx(), -11.dp.toPx())
-                lineTo(2.5.dp.toPx(), -8.dp.toPx())
-                close()
-            }
-            drawPath(collarPath, color = Color(0xFF212121))
-
-            // Wide marker barrel
-            val barrelPath = Path().apply {
-                moveTo(-4.5.dp.toPx(), -11.dp.toPx())
-                lineTo(-4.5.dp.toPx(), -25.dp.toPx())
-                lineTo(4.5.dp.toPx(), -25.dp.toPx())
-                lineTo(4.5.dp.toPx(), -11.dp.toPx())
-                close()
-            }
-            drawPath(barrelPath, color = Color(0xFFF5F5F5))
-            drawLine(
-                color = Color(0xFFEEFF41),
-                start = Offset(0f, -12.dp.toPx()),
-                end = Offset(0f, -24.dp.toPx()),
-                strokeWidth = 3.dp.toPx()
-            )
-        }
-
-        tool == ActiveTool.LASSO -> {
-            val lassoLoop = Path().apply {
-                moveTo(0f, 0f)
-                cubicTo(
-                    -5.dp.toPx(), -8.dp.toPx(),
-                    -7.dp.toPx(), -18.dp.toPx(),
-                    0f, -22.dp.toPx()
-                )
-                cubicTo(
-                    7.dp.toPx(), -18.dp.toPx(),
-                    5.dp.toPx(), -8.dp.toPx(),
-                    0f, 0f
-                )
-            }
-            drawPath(
-                lassoLoop,
-                color = Color.Black.copy(alpha = 0.85f),
-                style = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round)
-            )
-            drawPath(
-                lassoLoop,
-                color = Color(0xFF0A66C2),
-                style = DrawStroke(
-                    width = 1.3.dp.toPx(),
-                    join = StrokeJoin.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
-                )
-            )
-            // Knot dot at contact point
-            drawCircle(Color.Black.copy(alpha = 0.85f), radius = 2.4.dp.toPx(), center = Offset.Zero)
-            drawCircle(Color.White, radius = 1.2.dp.toPx(), center = Offset.Zero)
-        }
-
-        else -> {
-            // FOUNTAIN_PEN (and default)
-            val nibOutline = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-2.2.dp.toPx(), -5.5.dp.toPx())
-                cubicTo(-4.8.dp.toPx(), -9.dp.toPx(), -4.2.dp.toPx(), -13.5.dp.toPx(), -2.6.dp.toPx(), -16.dp.toPx())
-                lineTo(-2.6.dp.toPx(), -25.dp.toPx())
-                lineTo(2.6.dp.toPx(), -25.dp.toPx())
-                lineTo(2.6.dp.toPx(), -16.dp.toPx())
-                cubicTo(4.2.dp.toPx(), -13.5.dp.toPx(), 4.8.dp.toPx(), -9.dp.toPx(), 2.2.dp.toPx(), -5.5.dp.toPx())
-                close()
-            }
-            drawPath(nibOutline, color = Color.Black.copy(alpha = 0.85f), style = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
-            drawPath(nibOutline, color = Color.White.copy(alpha = 0.95f), style = DrawStroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round))
-
-            // Nib blade
-            val bladePath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(-2.2.dp.toPx(), -5.5.dp.toPx())
-                cubicTo(-4.8.dp.toPx(), -9.dp.toPx(), -4.2.dp.toPx(), -13.5.dp.toPx(), -2.6.dp.toPx(), -16.dp.toPx())
-                lineTo(2.6.dp.toPx(), -16.dp.toPx())
-                cubicTo(4.2.dp.toPx(), -13.5.dp.toPx(), 4.8.dp.toPx(), -9.dp.toPx(), 2.2.dp.toPx(), -5.5.dp.toPx())
-                close()
-            }
-            drawPath(bladePath, color = Color(0xFFECEFF1))
-
-            // Grip section
-            val gripPath = Path().apply {
-                moveTo(-2.6.dp.toPx(), -16.dp.toPx())
-                lineTo(-2.6.dp.toPx(), -25.dp.toPx())
-                lineTo(2.6.dp.toPx(), -25.dp.toPx())
-                lineTo(2.6.dp.toPx(), -16.dp.toPx())
-                close()
-            }
-            drawPath(gripPath, color = Color(0xFF263238))
-
-            // Gold collar band
-            drawLine(
-                color = Color(0xFFFFD54F),
-                start = Offset(-2.6.dp.toPx(), -16.dp.toPx()),
-                end = Offset(2.6.dp.toPx(), -16.dp.toPx()),
-                strokeWidth = 1.8.dp.toPx()
-            )
-
-            // Central slit and breather hole
-            drawLine(
-                color = Color(0xFF37474F),
-                start = Offset(0f, 0f),
-                end = Offset(0f, -8.dp.toPx()),
-                strokeWidth = 0.9.dp.toPx()
-            )
-            drawCircle(
-                color = Color(0xFF37474F),
-                radius = 1.1.dp.toPx(),
-                center = Offset(0f, -8.5.dp.toPx())
-            )
-        }
-    }
-
-    // 3. Pinpoint microdot at the exact tip coordinate (0, 0)
-    drawCircle(color = Color.Black.copy(alpha = 0.75f), radius = 1.8.dp.toPx(), center = Offset.Zero)
-    drawCircle(color = Color.White.copy(alpha = 0.95f), radius = 1.0.dp.toPx(), center = Offset.Zero)
-}
-
 @Composable
 private fun EraserReticleOverlay(overlayState: CanvasOverlayState) {
     val reticle = overlayState.reticle
@@ -822,16 +483,213 @@ private fun HoverReticleOverlay(
             hoverReticle.tool == ActiveTool.WHOLE_STROKE_ERASER
         val rotationDegrees = if (isEraser) 45f else hoverCursorOrientation.degrees
 
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            withTransform({
-                translate(hoverReticle.screenX, hoverReticle.screenY)
-                rotate(rotationDegrees, pivot = Offset.Zero)
-            }) {
-                drawHoverToolCursor(
-                    tool = hoverReticle.tool,
-                    isPrecisionEraser = hoverReticle.isPrecisionEraser
-                )
-            }
+        key(hoverReticle.tool, hoverReticle.isPrecisionEraser) {
+            val activeTool = hoverReticle.tool
+            val precisionEraser = hoverReticle.isPrecisionEraser
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val shadowOffset = 1.5.dp.toPx()
+                        val outlineStroke = DrawStroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round)
+                        val innerStroke = DrawStroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round)
+                        val lassoDashStroke = DrawStroke(
+                            width = 1.3.dp.toPx(),
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                        )
+                        val primaryPath = Path()
+                        val detailA = Path()
+                        val detailB = Path()
+                        val detailC = Path()
+                        val detailD = Path()
+                        when {
+                            precisionEraser || activeTool == ActiveTool.PRECISION_ERASER || activeTool == ActiveTool.WHOLE_STROKE_ERASER -> {
+                                primaryPath.moveTo(0f, 0f)
+                                primaryPath.lineTo(-3.5.dp.toPx(), -4.5.dp.toPx())
+                                primaryPath.lineTo(-4.dp.toPx(), -23.dp.toPx())
+                                primaryPath.lineTo(4.dp.toPx(), -23.dp.toPx())
+                                primaryPath.lineTo(3.5.dp.toPx(), -4.5.dp.toPx())
+                                primaryPath.close()
+
+                                detailA.moveTo(0f, 0f)
+                                detailA.lineTo(-3.5.dp.toPx(), -4.5.dp.toPx())
+                                detailA.lineTo(-3.8.dp.toPx(), -9.dp.toPx())
+                                detailA.lineTo(3.8.dp.toPx(), -9.dp.toPx())
+                                detailA.lineTo(3.5.dp.toPx(), -4.5.dp.toPx())
+                                detailA.close()
+
+                                detailB.moveTo(-3.8.dp.toPx(), -9.dp.toPx())
+                                detailB.lineTo(-4.dp.toPx(), -23.dp.toPx())
+                                detailB.lineTo(4.dp.toPx(), -23.dp.toPx())
+                                detailB.lineTo(3.8.dp.toPx(), -9.dp.toPx())
+                                detailB.close()
+                            }
+                            activeTool == ActiveTool.PENCIL -> {
+                                primaryPath.moveTo(0f, 0f)
+                                primaryPath.lineTo(-1.2.dp.toPx(), -4.5.dp.toPx())
+                                primaryPath.lineTo(-3.2.dp.toPx(), -10.dp.toPx())
+                                primaryPath.lineTo(-3.2.dp.toPx(), -22.dp.toPx())
+                                primaryPath.lineTo(-3.0.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(3.0.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(3.2.dp.toPx(), -22.dp.toPx())
+                                primaryPath.lineTo(3.2.dp.toPx(), -10.dp.toPx())
+                                primaryPath.lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
+                                primaryPath.close()
+
+                                detailA.moveTo(0f, 0f)
+                                detailA.lineTo(-1.2.dp.toPx(), -4.5.dp.toPx())
+                                detailA.lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
+                                detailA.close()
+
+                                detailB.moveTo(-1.2.dp.toPx(), -4.5.dp.toPx())
+                                detailB.lineTo(-3.2.dp.toPx(), -10.dp.toPx())
+                                detailB.lineTo(3.2.dp.toPx(), -10.dp.toPx())
+                                detailB.lineTo(1.2.dp.toPx(), -4.5.dp.toPx())
+                                detailB.close()
+
+                                detailC.moveTo(-3.2.dp.toPx(), -10.dp.toPx())
+                                detailC.lineTo(-3.2.dp.toPx(), -20.dp.toPx())
+                                detailC.lineTo(3.2.dp.toPx(), -20.dp.toPx())
+                                detailC.lineTo(3.2.dp.toPx(), -10.dp.toPx())
+                                detailC.close()
+
+                                detailD.moveTo(-3.2.dp.toPx(), -20.dp.toPx())
+                                detailD.lineTo(-3.2.dp.toPx(), -22.5.dp.toPx())
+                                detailD.lineTo(3.2.dp.toPx(), -22.5.dp.toPx())
+                                detailD.lineTo(3.2.dp.toPx(), -20.dp.toPx())
+                                detailD.close()
+                            }
+                            activeTool == ActiveTool.HIGHLIGHTER -> {
+                                primaryPath.moveTo(0f, 0f)
+                                primaryPath.lineTo(-4.dp.toPx(), -2.2.dp.toPx())
+                                primaryPath.lineTo(-3.5.dp.toPx(), -8.dp.toPx())
+                                primaryPath.lineTo(-4.5.dp.toPx(), -10.dp.toPx())
+                                primaryPath.lineTo(-4.5.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(4.5.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(4.5.dp.toPx(), -10.dp.toPx())
+                                primaryPath.lineTo(2.5.dp.toPx(), -8.dp.toPx())
+                                primaryPath.close()
+
+                                detailA.moveTo(0f, 0f)
+                                detailA.lineTo(-4.dp.toPx(), -2.2.dp.toPx())
+                                detailA.lineTo(-3.5.dp.toPx(), -8.dp.toPx())
+                                detailA.lineTo(2.5.dp.toPx(), -8.dp.toPx())
+                                detailA.close()
+
+                                detailB.moveTo(-3.5.dp.toPx(), -8.dp.toPx())
+                                detailB.lineTo(-4.5.dp.toPx(), -11.dp.toPx())
+                                detailB.lineTo(4.5.dp.toPx(), -11.dp.toPx())
+                                detailB.lineTo(2.5.dp.toPx(), -8.dp.toPx())
+                                detailB.close()
+
+                                detailC.moveTo(-4.5.dp.toPx(), -11.dp.toPx())
+                                detailC.lineTo(-4.5.dp.toPx(), -25.dp.toPx())
+                                detailC.lineTo(4.5.dp.toPx(), -25.dp.toPx())
+                                detailC.lineTo(4.5.dp.toPx(), -11.dp.toPx())
+                                detailC.close()
+                            }
+                            activeTool == ActiveTool.LASSO -> {
+                                primaryPath.moveTo(0f, 0f)
+                                primaryPath.cubicTo(-5.dp.toPx(), -8.dp.toPx(), -7.dp.toPx(), -18.dp.toPx(), 0f, -22.dp.toPx())
+                                primaryPath.cubicTo(7.dp.toPx(), -18.dp.toPx(), 5.dp.toPx(), -8.dp.toPx(), 0f, 0f)
+                            }
+                            else -> {
+                                primaryPath.moveTo(0f, 0f)
+                                primaryPath.lineTo(-2.2.dp.toPx(), -5.5.dp.toPx())
+                                primaryPath.cubicTo(-4.8.dp.toPx(), -9.dp.toPx(), -4.2.dp.toPx(), -13.5.dp.toPx(), -2.6.dp.toPx(), -16.dp.toPx())
+                                primaryPath.lineTo(-2.6.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(2.6.dp.toPx(), -25.dp.toPx())
+                                primaryPath.lineTo(2.6.dp.toPx(), -16.dp.toPx())
+                                primaryPath.cubicTo(4.2.dp.toPx(), -13.5.dp.toPx(), 4.8.dp.toPx(), -9.dp.toPx(), 2.2.dp.toPx(), -5.5.dp.toPx())
+                                primaryPath.close()
+
+                                detailA.moveTo(0f, 0f)
+                                detailA.lineTo(-2.2.dp.toPx(), -5.5.dp.toPx())
+                                detailA.cubicTo(-4.8.dp.toPx(), -9.dp.toPx(), -4.2.dp.toPx(), -13.5.dp.toPx(), -2.6.dp.toPx(), -16.dp.toPx())
+                                detailA.lineTo(2.6.dp.toPx(), -16.dp.toPx())
+                                detailA.cubicTo(4.2.dp.toPx(), -13.5.dp.toPx(), 4.8.dp.toPx(), -9.dp.toPx(), 2.2.dp.toPx(), -5.5.dp.toPx())
+                                detailA.close()
+
+                                detailB.moveTo(-2.6.dp.toPx(), -16.dp.toPx())
+                                detailB.lineTo(-2.6.dp.toPx(), -25.dp.toPx())
+                                detailB.lineTo(2.6.dp.toPx(), -25.dp.toPx())
+                                detailB.lineTo(2.6.dp.toPx(), -16.dp.toPx())
+                                detailB.close()
+                            }
+                        }
+                        val eraserDome = if (activeTool == ActiveTool.PENCIL) {
+                            Path().apply {
+                                moveTo(-3.0.dp.toPx(), -22.5.dp.toPx())
+                                lineTo(-2.8.dp.toPx(), -25.dp.toPx())
+                                lineTo(2.8.dp.toPx(), -25.dp.toPx())
+                                lineTo(3.0.dp.toPx(), -22.5.dp.toPx())
+                                close()
+                            }
+                        } else null
+
+                        onDrawBehind {
+                            val hr = overlayState.hoverReticle
+                            if (!hr.isVisible) return@onDrawBehind
+                            withTransform({
+                                translate(hr.screenX, hr.screenY)
+                                rotate(rotationDegrees, pivot = Offset.Zero)
+                            }) {
+                                withTransform({ translate(shadowOffset, shadowOffset) }) {
+                                    if (activeTool == ActiveTool.LASSO && !precisionEraser) {
+                                        drawCircle(Color.Black.copy(alpha = 0.20f), radius = 3.dp.toPx(), center = Offset.Zero)
+                                    } else {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.20f))
+                                    }
+                                }
+                                when {
+                                    precisionEraser || activeTool == ActiveTool.PRECISION_ERASER || activeTool == ActiveTool.WHOLE_STROKE_ERASER -> {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.85f), style = outlineStroke)
+                                        drawPath(primaryPath, Color.White.copy(alpha = 0.95f), style = innerStroke)
+                                        drawPath(detailA, Color(0xFFF8FAFC))
+                                        drawPath(detailB, Color(0xFF0A66C2))
+                                        drawLine(Color.White, Offset(-3.9.dp.toPx(), -13.dp.toPx()), Offset(3.9.dp.toPx(), -13.dp.toPx()), strokeWidth = 1.5.dp.toPx())
+                                    }
+                                    activeTool == ActiveTool.PENCIL -> {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.85f), style = outlineStroke)
+                                        drawPath(primaryPath, Color.White.copy(alpha = 0.95f), style = innerStroke)
+                                        drawPath(detailA, Color(0xFF263238))
+                                        drawPath(detailB, Color(0xFFF0D6A7))
+                                        drawPath(detailC, Color(0xFFFFB300))
+                                        drawLine(Color(0xFFFFE082), Offset(0f, -10.dp.toPx()), Offset(0f, -20.dp.toPx()), strokeWidth = 2.dp.toPx())
+                                        drawPath(detailD, Color(0xFFCFD8DC))
+                                        if (eraserDome != null) drawPath(eraserDome, Color(0xFFF48FB1))
+                                    }
+                                    activeTool == ActiveTool.HIGHLIGHTER -> {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.85f), style = outlineStroke)
+                                        drawPath(primaryPath, Color.White.copy(alpha = 0.95f), style = innerStroke)
+                                        drawPath(detailA, Color(0xFFEEFF41))
+                                        drawPath(detailB, Color(0xFF212121))
+                                        drawPath(detailC, Color(0xFFF5F5F5))
+                                        drawLine(Color(0xFFEEFF41), Offset(0f, -12.dp.toPx()), Offset(0f, -24.dp.toPx()), strokeWidth = 3.dp.toPx())
+                                    }
+                                    activeTool == ActiveTool.LASSO -> {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.85f), style = outlineStroke)
+                                        drawPath(primaryPath, Color(0xFF0A66C2), style = lassoDashStroke)
+                                        drawCircle(Color.Black.copy(alpha = 0.85f), radius = 2.4.dp.toPx(), center = Offset.Zero)
+                                        drawCircle(Color.White, radius = 1.2.dp.toPx(), center = Offset.Zero)
+                                    }
+                                    else -> {
+                                        drawPath(primaryPath, Color.Black.copy(alpha = 0.85f), style = outlineStroke)
+                                        drawPath(primaryPath, Color.White.copy(alpha = 0.95f), style = innerStroke)
+                                        drawPath(detailA, Color(0xFFECEFF1))
+                                        drawPath(detailB, Color(0xFF263238))
+                                        drawLine(Color(0xFFFFD54F), Offset(-2.6.dp.toPx(), -16.dp.toPx()), Offset(2.6.dp.toPx(), -16.dp.toPx()), strokeWidth = 1.8.dp.toPx())
+                                        drawLine(Color(0xFF37474F), Offset(0f, 0f), Offset(0f, -8.dp.toPx()), strokeWidth = 0.9.dp.toPx())
+                                        drawCircle(Color(0xFF37474F), radius = 1.1.dp.toPx(), center = Offset(0f, -8.5.dp.toPx()))
+                                    }
+                                }
+                                drawCircle(Color.Black.copy(alpha = 0.75f), radius = 1.8.dp.toPx(), center = Offset.Zero)
+                                drawCircle(Color.White.copy(alpha = 0.95f), radius = 1.0.dp.toPx(), center = Offset.Zero)
+                            }
+                        }
+                    }
+            )
         }
     } else if (!hoverReticle.isPrecisionEraser) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -881,8 +739,10 @@ private fun LassoTrailOverlay(
     @Suppress("UNUSED_VARIABLE")
     val tick = overlayState.viewportTick
     val lassoColor = MaterialTheme.colorScheme.primary
+    val path = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val path = Path()
+        path.rewind()
         var first = true
         for (pt in lassoPoints) {
             val (sx, sy) = canvasView.worldToScreen(pt.x, pt.y)
@@ -898,7 +758,7 @@ private fun LassoTrailOverlay(
             color = lassoColor,
             style = DrawStroke(
                 width = 2.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                pathEffect = dashEffect
             )
         )
     }
@@ -934,6 +794,7 @@ private fun SelectionMarqueeOverlay(
         val boxHeight = bottom - top
 
         val selectionColor = MaterialTheme.colorScheme.primary
+        val marqueeDash = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f) }
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
                 color = selectionColor.copy(alpha = 0.07f),
@@ -946,7 +807,7 @@ private fun SelectionMarqueeOverlay(
                 size = Size(boxWidth, boxHeight),
                 style = DrawStroke(
                     width = 1.5.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                    pathEffect = marqueeDash
                 )
             )
             val handleRadius = 4.dp.toPx()
@@ -1080,6 +941,7 @@ private fun SearchHitOverlay(
         val boxHeight = maxOf(20f, bottom - top)
 
         val ochre = AcTheme.palette.pigment3
+        val searchDash = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRoundRect(
                 color = ochre.copy(alpha = 0.22f),
@@ -1094,7 +956,7 @@ private fun SearchHitOverlay(
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                 style = DrawStroke(
                     width = 1.5.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                    pathEffect = searchDash
                 )
             )
         }

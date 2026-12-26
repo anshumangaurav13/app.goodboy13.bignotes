@@ -4,6 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +37,8 @@ class AutoSaveCoordinator(
     private val saveMutex = Mutex()
     private val pendingDirtyNoteIds = LinkedHashSet<String>()
     private val dirtyVersions = HashMap<String, Long>()
+    private val _isActivelySaving = MutableStateFlow(false)
+    val isActivelySaving: StateFlow<Boolean> = _isActivelySaving.asStateFlow()
 
     @Volatile
     var state: AutoSaveState = AutoSaveState.Clean
@@ -136,6 +141,7 @@ class AutoSaveCoordinator(
             }
             if (!shouldRun) return@withLock true
 
+            _isActivelySaving.value = true
             try {
                 onPerformSave(noteId)
                 synchronized(stateLock) {
@@ -193,6 +199,8 @@ class AutoSaveCoordinator(
                     }
                 }
                 false
+            } finally {
+                _isActivelySaving.value = false
             }
         }
     }

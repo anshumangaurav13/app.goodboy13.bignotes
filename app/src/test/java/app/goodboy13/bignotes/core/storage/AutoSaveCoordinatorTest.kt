@@ -102,4 +102,35 @@ class AutoSaveCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun isActivelySavingOnlyTrueDuringInFlightSave() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val saveEntered = CompletableDeferred<Unit>()
+            val releaseSave = CompletableDeferred<Unit>()
+            val coordinator = AutoSaveCoordinator(scope, debounceDelayMs = 10_000L) {
+                saveEntered.complete(Unit)
+                releaseSave.await()
+            }
+
+            assertFalse(coordinator.isActivelySaving.value)
+            coordinator.onPenContactChanged(true, "note_1")
+            coordinator.markDirty("note_1")
+            assertFalse("PenActive must not pulse saving indicator", coordinator.isActivelySaving.value)
+
+            coordinator.onPenContactChanged(false, "note_1")
+            assertFalse("Debouncing must not pulse saving indicator", coordinator.isActivelySaving.value)
+
+            val flushJob = launch { coordinator.flushAndAwait("note_1") }
+            withTimeout(2_000L) { saveEntered.await() }
+            assertTrue("In-flight save must pulse saving indicator", coordinator.isActivelySaving.value)
+
+            releaseSave.complete(Unit)
+            flushJob.join()
+            assertFalse("Completed save must stop pulsing immediately", coordinator.isActivelySaving.value)
+        } finally {
+            scope.cancel()
+        }
+    }
 }
